@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>坏夹具：重复题 / 缺选项</title></head>
+<body>
+<!--
+  故意做坏的页面，用于验证「自证伪」会不会拦住：
+    · 5 个题目容器，题干和选项完全一样（历史事故：脚本坏了，把同一题当 60 题报上去）
+    · 第 4 题只有一个选项（few-options）
+  期望：exam_read 返回 ok:false、anomalies 里有 duplicate-question 和 few-options，
+        exam_fill 拒绝作答，绝不往下点。
+-->
+<div class="TiMu"><div class="Zy_TItle">选出单词相对应的中文释义。</div>
+  <ul><li>A、 observe</li><li>B、 追溯</li><li>C、 遵守，奉行</li><li>D、 显示，反映</li></ul>
+  <input type="hidden" value=""></div>
+<div class="TiMu"><div class="Zy_TItle">选出单词相对应的中文释义。</div>
+  <ul><li>A、 observe</li><li>B、 追溯</li><li>C、 遵守，奉行</li><li>D、 显示，反映</li></ul>
+  <input type="hidden" value=""></div>
+<div class="TiMu"><div class="Zy_TItle">选出单词相对应的中文释义。</div>
+  <ul><li>A、 observe</li><li>B、 追溯</li><li>C、 遵守，奉行</li><li>D、 显示，反映</li></ul>
+  <input type="hidden" value=""></div>
+<div class="TiMu"><div class="Zy_TItle">选出单词相对应的中文释义。</div>
+  <ul><li>A、 observe</li></ul>
+  <input type="hidden" value=""></div>
+<div class="TiMu"><div class="Zy_TItle">选出单词相对应的中文释义。</div>
+  <ul><li>A、 observe</li><li>B、 追溯</li><li>C、 遵守，奉行</li><li>D、 显示，反映</li></ul>
+  <input type="hidden" value=""></div>
+</body>
+</html>

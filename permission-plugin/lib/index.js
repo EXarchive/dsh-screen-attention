@@ -9,6 +9,9 @@ import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openPage, openTab, readTab, closeTab, browserStatus, closeBrowser, ensureBrowser, setCookies, listCookies, getCookiesFull, clearCookies } from './browser.mjs'
 import { chromiumProfiles, scanProfile, readCookies, toCdpCookies, jarDir, saveJar, loadJar, listJars, removeJar } from './cookies.mjs'
+// 融合自 dsh-exam-autopilot：答题/考试自动驾驶（exam_* 工具）
+import { apply as applyExam } from './exam/tools.js'
+import { setHelperBridge as setExamHelperBridge } from './exam/core/input/helper.mjs'
 
 export const name = 'dsh-screen-attention-perm'
 export const inject = ['tools', 'agents']
@@ -3907,4 +3910,15 @@ export function apply(ctx) {
   })
 
   console.log(`[sa-perm] 权限门已加载（helper=${HELPER_EXE}）。L2=${JSON.stringify(L2_TOOLS)} L3=${JSON.stringify(L3_TOOLS)}`)
+
+  // ============ 答题模块（融合自 dsh-exam-autopilot） ============
+  // 为什么合进来：答题与屏幕插件共用同一条底层——SaHelper 注入、窗口/前台控制、隔离浏览器。
+  // 分成两个包就是两套 helper 客户端、两套输入栈、两次挂载；合成一个包后 exam_* 与 saperm_* 同源。
+  try {
+    setExamHelperBridge((cmd, args, timeoutMs) => helperCall(cmd, args, timeoutMs), () => !!helperSingleton.online)
+    applyExam(ctx)
+    console.log('[sa-perm] 答题模块已挂载（exam_* 工具）')
+  } catch (e) {
+    console.log('[sa-perm] 答题模块挂载失败: ' + ((e && e.message) || e))
+  }
 }
