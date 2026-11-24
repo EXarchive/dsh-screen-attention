@@ -927,6 +927,102 @@ static class Uia
         return result;
     }
 
+    /// <summary>
+    /// 后台"点击"一个 UIA 元素：按名字（精确/包含）+ 角色定位，依次尝试
+    /// SelectionItem.Select → Invoke.Invoke → Toggle.Toggle。
+    /// 为什么用它：这是唯一**不移动鼠标、不抢焦点**的点击方式（Chromium 忽略
+    /// PostMessage 鼠标消息，SendInput 又会动真实指针）。
+    /// </summary>
+    public static Dictionary<string, object> Invoke(IntPtr hwnd, string name, string role, int index, bool contains)
+    {
+        Dictionary<string, object> result = null;
+        Exception err = null;
+        var t = new Thread(() =>
+        {
+            try { result = InvokeCore(hwnd, name, role, index, contains); }
+            catch (Exception e) { err = e; }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        if (!t.Join(25000)) throw new Exception("UIA_TIMEOUT");
+        if (err != null) throw err;
+        return result;
+    }
+
+    static Dictionary<string, object> InvokeCore(IntPtr hwnd, string name, string role, int index, bool contains)
+    {
+        using var auto = new FlaUI.UIA3.UIA3Automation();
+        var root = hwnd != IntPtr.Zero ? auto.FromHandle(hwnd) : auto.FromHandle(Win.GetForegroundWindow());
+        if (root == null) return new Dictionary<string, object> { { "ok", false }, { "error", "NO_ROOT" } };
+
+        var hits = new List<FlaUI.Core.AutomationElements.AutomationElement>();
+        var labels = new List<string>();
+        // 必须用 ControlViewWalker 逐层走：Chromium 的 UIA 树是按需加载的，
+        // FindAllDescendants() 在它上面经常返回空（实测 ELEMENT_NOT_FOUND）。
+        var walker = auto.TreeWalkerFactory.GetControlViewWalker();
+        int scanned = 0;
+        void Dfs(FlaUI.Core.AutomationElements.AutomationElement el, int depth)
+        {
+            if (el == null || depth > 18 || scanned > 4000) return;
+            scanned++;
+            string n = "", ty = "";
+            try
+            {
+                n = el.Properties.Name.ValueOrDefault?.ToString() ?? "";
+                ty = el.Properties.ControlType.ValueOrDefault.ToString();
+            }
+            catch { }
+            bool nameOk = !string.IsNullOrEmpty(name) && (contains
+                ? n.Contains(name, StringComparison.OrdinalIgnoreCase)
+                : string.Equals(n.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase));
+            bool roleOk = string.IsNullOrEmpty(role) || string.Equals(ty, role, StringComparison.OrdinalIgnoreCase);
+            if (nameOk && roleOk)
+            {
+                hits.Add(el);
+                if (labels.Count < 8) labels.Add(ty + "|" + n);
+            }
+            FlaUI.Core.AutomationElements.AutomationElement child = null;
+            // 单个节点取子会抛（元素失效/权限），不能因此中断整棵树 —— 实测 scanned 卡在 59 就是这么来的
+            try { child = walker.GetFirstChild(el); } catch { child = null; }
+            while (child != null)
+            {
+                Dfs(child, depth + 1);
+                try { child = walker.GetNextSibling(child); } catch { break; }
+            }
+        }
+        Dfs(root, 0);
+        if (hits.Count == 0)
+            return new Dictionary<string, object> { { "ok", false }, { "error", "ELEMENT_NOT_FOUND" }, { "scanned", scanned }, { "candidates", labels } };
+
+        var target = hits[Math.Max(0, Math.Min(index, hits.Count - 1))];
+        string used = null;
+        try { if (target.Patterns.SelectionItem.IsSupported) { target.Patterns.SelectionItem.Pattern.Select(); used = "SelectionItem"; } } catch { }
+        if (used == null) { try { if (target.Patterns.Invoke.IsSupported) { target.Patterns.Invoke.Pattern.Invoke(); used = "Invoke"; } } catch { } }
+        if (used == null) { try { if (target.Patterns.Toggle.IsSupported) { target.Patterns.Toggle.Pattern.Toggle(); used = "Toggle"; } } catch { } }
+        if (used == null) { try { target.Focus(); used = "Focus"; } catch { } }
+
+        string txt = "", ctype = "";
+        object rect = null;
+        try
+        {
+            txt = target.Properties.Name.ValueOrDefault?.ToString() ?? "";
+            ctype = target.Properties.ControlType.ValueOrDefault.ToString();
+            var r = target.Properties.BoundingRectangle.ValueOrDefault;
+            rect = new Dictionary<string, object> { { "x", r.Left }, { "y", r.Top }, { "w", r.Width }, { "h", r.Height } };
+        }
+        catch { }
+        return new Dictionary<string, object>
+        {
+            { "ok", used != null },
+            { "used", used },
+            { "text", txt },
+            { "role", ctype },
+            { "rect", rect },
+            { "matched", hits.Count },
+            { "candidates", labels },
+        };
+    }
+
     static List<Dictionary<string, object>> RunCore(IntPtr hwnd)
     {
         var items = new List<Dictionary<string, object>>();
@@ -3339,6 +3435,16 @@ class Program
                     return d;
                 }
 
+            case "uia_invoke":
+                {
+                    // 后台点击：不移动鼠标、不抢焦点（Chromium 的 UIA 会把页面元素暴露成 ListItem/Button 等）
+                    long hw = req.TryGetProperty("hwnd", out var pw) ? pw.GetInt64() : 0;
+                    string nm = req.TryGetProperty("name", out var pn) ? (pn.GetString() ?? "") : "";
+                    string rl = req.TryGetProperty("role", out var pr) ? (pr.GetString() ?? "") : "";
+                    int ix = req.TryGetProperty("index", out var pi) ? pi.GetInt32() : 0;
+                    bool ct = req.TryGetProperty("contains", out var pc) && pc.ValueKind == JsonValueKind.True;
+                    return Uia.Invoke(hw == 0 ? Win.GetForegroundWindow() : new IntPtr(hw), nm, rl, ix, ct);
+                }
             case "uia":
                 {
                     long hwnd = req.TryGetProperty("hwnd", out var phw) ? phw.GetInt64() : 0;
