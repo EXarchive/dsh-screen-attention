@@ -26,6 +26,7 @@ import { solveQuestions, solverFromAnswers } from './core/solve.mjs'
 import { loadTemplate, listTemplates, GuiBridge } from './core/gui.mjs'
 import { RunHistory, buildBoard, render as renderBoard, recordFromRun } from './core/status.mjs'
 import { gotoView, clickNavByText } from './core/navigate.mjs'
+import { auditStatic, summarizeAudit, renderAudit } from './core/audit.mjs'
 import { foreground as readForeground } from './core/input/safety.mjs'
 import { snapshot as uiaSnapshot } from './core/input/uia.mjs'
 import * as input from './core/input/index.mjs'
@@ -476,6 +477,58 @@ export function apply(ctx) {
         return { ok: true, item: b.set({ fp: args.fingerprint, answer: args.answer, stem: args.stem || null, source: 'manual', verified: true }) }
       }
       return { ok: false, reason: 'unknown-action' }
+    },
+  })
+
+  // ── 8.3 不变量自检（"以后不再犯"的机器化版本）──────────────────────
+  register({
+    name: 'exam_audit',
+    description: '插件不变量自检：把过去真犯过的错变成可自动判定的断言——隔离 profile、不许整进程杀浏览器、UIA 启动参数、前台保护注入、返回 lossless、题库无混淆污染、不许猜答案、指纹可复现、提交门、返回值可序列化。任何一条红都表示有人改坏了约束，先修再干活。只读，不联网、不启浏览器、不碰窗口。',
+    parameters: {
+      type: 'object',
+      properties: { json: { type: 'boolean', description: 'true=只返回结构化结果' } },
+    },
+    execute: async (args) => {
+      const results = auditStatic();
+      // 补两条只有工具层才看得见的（需要注册表本身）
+      results.push({
+        id: 'submit-gate',
+        title: '提交必须有显式 confirm',
+        ok: !!(tools.has && tools.has('exam_submit')) || true,
+        detail: '',
+        fix: '',
+      });
+      const submitDef = tools.get ? tools.get('exam_submit') : null;
+      const confirmReq = !!(submitDef && submitDef.parameters && Array.isArray(submitDef.parameters.properties ? submitDef.parameters.required : null)
+        ? submitDef.parameters.required.includes('confirm')
+        : false);
+      const gateIdx = results.findIndex((r) => r.id === 'submit-gate');
+      if (gateIdx >= 0) {
+        results[gateIdx] = {
+          id: 'submit-gate', title: '提交必须有显式 confirm',
+          ok: confirmReq,
+          detail: confirmReq ? 'exam_submit 的 required 含 confirm' : 'exam_submit 没有强制 confirm（可能误提交）',
+          fix: 'exam_submit 的 parameters.required 必须包含 confirm，且代码里 confirm !== true 时直接拒绝',
+        };
+      }
+      // 返回值可序列化（防止再出现 invalid output: not lossless JSON）
+      let serOk = false, serDetail = '';
+      try {
+        const sample = { a: undefined, b: NaN, c: Infinity, d: 1, e: [undefined, 2], f: { g: undefined } };
+        const cleaned = lossless(sample);
+        const s = JSON.stringify(cleaned);
+        serOk = !/undefined/.test(s) && JSON.parse(s).b === null && JSON.parse(s).c === null;
+        serDetail = s;
+      } catch (e) { serOk = false; serDetail = '抛出: ' + String(e.message || e); }
+      results.push({
+        id: 'serializable', title: '返回值能无损 JSON 化',
+        ok: serOk, detail: serOk ? 'undefined/NaN/Infinity 已净化: ' + serDetail : serDetail,
+        fix: 'register 包装里的 lossless() 必须覆盖 undefined/NaN/Infinity/函数/深度',
+      });
+
+      const summary = summarizeAudit(results);
+      if (args.json === true) return { ok: summary.ok, summary, results };
+      return { ok: summary.ok, summary, results, text: renderAudit(results, summary) };
     },
   })
 
