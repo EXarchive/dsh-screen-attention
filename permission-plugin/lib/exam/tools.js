@@ -101,12 +101,28 @@ export function apply(ctx) {
     if (result && result.isError === false) state.l2.set(agentId, 'granted')
   })
 
+  // DSH 要求工具返回值是 lossless JSON：undefined / NaN / Infinity / 函数都不收。
+  // 历史事故：exam_status 把 history 赋成 undefined → "value is not lossless JSON"，
+  // 整个工具直接不可用。这里统一净化，以后新增字段也不会踩。
+  function lossless(v, depth = 0) {
+    if (v === null || v === undefined) return null
+    const t = typeof v
+    if (t === 'number') return Number.isFinite(v) ? v : null
+    if (t === 'string' || t === 'boolean') return v
+    if (t === 'function' || t === 'symbol' || t === 'bigint') return String(v)
+    if (depth > 8) return null
+    if (Array.isArray(v)) return v.map((x) => lossless(x, depth + 1))
+    const out = {}
+    for (const k of Object.keys(v)) out[k] = lossless(v[k], depth + 1)
+    return out
+  }
+
   function register(def) {
     return ctx.tools.register({
       ...def,
       execute: async (args) => {
         try {
-          return await def.execute(args || {})
+          return lossless(await def.execute(args || {}))
         } catch (e) {
           return { ok: false, error: String((e && e.message) || e), hint: '看 error 字段；CDP 断线用 exam_open 重连' }
         }
@@ -535,7 +551,7 @@ export function apply(ctx) {
         bank: { count: bankInstance().all ? bankInstance().all().length : 0 },
       });
       out.board = board;
-      out.history = args.history ? state.history.recent(Math.max(1, Math.min(20, args.history))) : undefined;
+      if (args.history) out.history = state.history.recent(Math.max(1, Math.min(20, args.history)));
       if (args.json === true) return out;
       out.text = renderBoard(board);
       return out;
