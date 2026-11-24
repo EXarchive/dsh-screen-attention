@@ -3139,7 +3139,9 @@ export function apply(ctx) {
       const ps = 'Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=\'wscript.exe "' + OLLAMA_LAUNCHER + '"\'}'
       await new Promise((res) => execFile('powershell', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], { timeout: 8000, windowsHide: true }, () => res(null)))
     } catch {}
-    for (let i = 0; i < 20; i++) {
+    // 45 秒足够：实测冷启动含 GPU 发现需 8~15s（2026-11-24 手动计时），模型冷加载另需 ~22s。
+    // 原来只等 14s，正好卡在边界上 —— 表现为"启动后 14 秒仍未就绪"的假故障。
+    for (let i = 0; i < 65; i++) {
       await new Promise((r) => setTimeout(r, 700))
       if (await ollamaAlive(true)) {
         hookExitOnce()
@@ -3152,7 +3154,7 @@ export function apply(ctx) {
         }
       }
     }
-    return { running: false, started: true, reason: '启动后 14 秒仍未就绪', fix: '检查 vendor/ollama 是否被安全软件拦截' }
+    return { running: false, started: true, reason: '启动后 45 秒仍未就绪（实测冷启动 8~15s + 模型冷加载 ~22s）', fix: '检查 vendor/ollama 是否被安全软件拦截；手动跑 vendor\\ollama\\ollama.exe serve 并看 stderr 定位' }
   }
 
   // ollama 0.40 + qwen2.5vl 有个已知退化：返回全 "@@@@"（tokenizer 状态坏了）。
