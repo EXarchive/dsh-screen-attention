@@ -83,20 +83,27 @@ export function buildBoard({ session = null, page = null, last = null, history =
   if (last) {
     const rs = last.results || [];
     const okCount = last.okCount ?? rs.filter((r) => r.ok).length;
+    // no-answer = "调用方没给这题答案所以跳过"，不是失败；只对真正尝试过的题判成败
+    const attempted = rs.filter((r) => r.ok || r.reason !== 'no-answer');
+    const skipped = rs.length - attempted.length;
+    const allOk = attempted.length > 0 && attempted.every((r) => r.ok);
+    const partial = !last.ok && allOk;
     const via = {};
     for (const r of rs) if (r.via) via[r.via] = (via[r.via] || 0) + 1;
     const msList = rs.map((r) => r.ms).filter((x) => Number.isFinite(x));
+    const verdict = last.ok ? '通过' : (partial ? (skipped ? `部分完成（跳过 ${skipped} 题）` : '部分完成') : '未通过');
     sec('上一轮', [
-      { item: '结果', value: `${last.stage || '—'} / ${last.ok ? '通过' : '未通过'}  ${okCount}/${rs.length || last.total || 0}`, status: last.ok ? 'ok' : 'bad' },
+      { item: '结果', value: `${last.stage || '—'} / ${verdict}  ${okCount}/${last.total ?? rs.length}`, status: last.ok ? 'ok' : (partial ? 'idle' : 'bad') },
       { item: '耗时分解', value: last.timings ? `读 ${last.timings.read}ms · 解 ${last.timings.solve}ms · 写 ${last.timings.write}ms` : '无', status: 'ok' },
       { item: '后端分布', value: Object.keys(via).length ? Object.entries(via).map(([k, v]) => `${k}×${v}`).join('  ') : '—', status: 'ok' },
       { item: '验证耗时', value: msList.length ? `avg ${Math.round(msList.reduce((a, b) => a + b, 0) / msList.length)}ms` : '—', status: 'ok' },
     ]);
-    const fails = rs.filter((r) => !r.ok).slice(0, 3);
+    const fails = attempted.filter((r) => !r.ok).slice(0, 3);
     if (fails.length) {
       sec('失败原因', fails.map((r) => ({ item: `#${r.index}`, value: (r.reason || 'unknown') + (r.via ? ` (via ${r.via})` : ''), status: 'bad' })));
-      if (!last.ok) warn.push('上一轮有未通过项：看 results 的 reason，别假设已写成功');
+      warn.push('上一轮有未通过项：看 results 的 reason，别假设已写成功');
     }
+    if (partial) warn.push(`上一轮只做了 ${okCount}/${last.total} 题（用了 only/answers 子集），其余题未动`);
     const weak = rs.filter((r) => r.weakOnly);
     if (weak.length) sec('弱信号告警', weak.map((r) => ({ item: `#${r.index}`, value: '界面有反应但真值没变（不算成功）', status: 'warn' })));
   } else {

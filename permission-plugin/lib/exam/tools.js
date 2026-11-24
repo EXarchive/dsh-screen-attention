@@ -521,7 +521,15 @@ export function apply(ctx) {
         };
       } catch { env = null; }
 
-      const last = state.lastFill ? recordFromRun(state.lastFill, { kind: 'fill' }) : null;
+      const last = (() => {
+        const fromFill = state.lastFill ? recordFromRun(state.lastFill, { kind: 'fill' }) : null;
+        const hasReal = fromFill && (fromFill.results || []).some((x) => x.via);
+        if (hasReal) return fromFill;
+        // 最后一轮如果全是 already-this-answer（没有真写），回退显示最近一次有真实写入的记录，
+        // 否则监测台永远只显示"跳过"，看不到后端与验证数据
+        const real = (state.history.items || []).find((r) => (r.results || []).some((x) => x.via));
+        return real || fromFill;
+      })();
       const board = buildBoard({
         session, page, last, history: state.history, env,
         bank: { count: bankInstance().all ? bankInstance().all().length : 0 },

@@ -36,7 +36,7 @@ export async function snapshot(hwnd) {
  * **默认不允许 focus**（用户要求：不得抢前台）。没有页面元素时返回 needs-warmup，
  * 由调用方决定是否在用户空闲时显式传 allowFocus:true 做一次暖机。
  */
-export async function ensureWarm(hwnd, { force = false, settleMs = 900, allowFocus = false } = {}) {
+export async function ensureWarm(hwnd, { force = false, settleMs = 900, allowFocus = false, userConsent = false } = {}) {
   if (!hwnd) return { ok: false, err: 'hwnd-required' };
   const cached = warmState.get(hwnd);
   if (!force && cached && Date.now() - cached.warmedAt < 120000) {
@@ -54,9 +54,9 @@ export async function ensureWarm(hwnd, { force = false, settleMs = 900, allowFoc
       hint: 'Chromium 的页面 UIA 树需要一次激活才生成；用户在用前台时不做，等空闲再传 allowFocus:true',
     };
   }
-  // 只有调用方明确允许，并且系统判定安全时才 focus
+  // 只有调用方明确允许，并且（用户已授权前台 或 系统判定安全）时才 focus
   const { canTouchForeground } = await import('./safety.mjs');
-  const safe = await canTouchForeground({ targetHwnd: hwnd });
+  const safe = await canTouchForeground({ targetHwnd: hwnd, force: userConsent === true });
   if (!safe.ok) return { ok: false, err: safe.reason, hint: safe.hint, nodes: snap.nodes, listItems: snap.listItems };
   await helperCall('focus', { hwnd }).catch(() => null);
   await new Promise((r) => setTimeout(r, settleMs));

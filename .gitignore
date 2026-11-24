@@ -37,3 +37,5 @@ vendor/*
 out/backup-before-redirect/
 # DSH 侧 cookie jar（DPAPI 加密的登录态，绝不入库）
 out/cookie-jars/
+# ollama 排查日志（手动启动时重定向产生）
+out/ollama-*.log
