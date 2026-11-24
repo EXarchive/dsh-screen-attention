@@ -30,7 +30,9 @@ export function validateRead(read) {
   if (!qs.length) fatal.push('no-questions');
   if (read.anomalies && read.anomalies.length) {
     for (const a of read.anomalies) {
-      if (/^no-/.test(a) || /duplicate|collision|empty-stem/.test(a)) fatal.push(a);
+      // blocked:* = 拦截页（无权限/答卷封存/未登录）→ 页面根本不是题库，继续跑没意义
+      // empty:*   = 列表本来就是空的（暂无作业/暂无考试）→ 不是故障，但也没题可做
+      if (/^no-|^blocked:|^empty:/.test(a) || /duplicate|collision|empty-stem/.test(a)) fatal.push(a);
       else warn.push(a);
     }
   }
@@ -45,8 +47,28 @@ export function validateRead(read) {
   return { ok: fatal.length === 0, fatal, warn };
 }
 
-/** ② 漂移检测：连续相同的回读状态说明「读到/点到的是同一处」 */
-export class DriftGuard {
+/**
+ * ③ 题库安全：题干能不能入库。
+ *
+ * 字体混淆（font-cxsecret）时 DOM 里的题干是私用区码位/错字，OCR 与人眼都不对。
+ * 这种题干一旦按指纹落库，以后同一道题就会被"正确"地匹配到错误答案 —— 污染源。
+ * 所以字体混淆只允许"读+答"，禁止入题库。
+ */
+export function bankSafe(read) {
+  const anomalies = (read && read.anomalies) || [];
+  const ob = anomalies.find((a) => a === 'font-obfuscated');
+  if (ob) {
+    return {
+      ok: false,
+      reason: 'font-obfuscated',
+      hint: '题干被 font-cxsecret 混淆（源码里是私用区码位），指纹不可信；本次不写题库。要入库先用 vision-skills 截图 OCR 校对',
+      detail: (read && read.fontObfuscated) || null,
+    };
+  }
+  return { ok: true };
+}
+
+/** ② 漂移检测：连续相同的回读状态说明「读到/点到的是同一处」 */export class DriftGuard {
   constructor({ maxSame = 2 } = {}) {
     this.maxSame = maxSame;
     this.prev = null;

@@ -25,6 +25,7 @@ import { Bank } from './core/bank.mjs'
 import { solveQuestions, solverFromAnswers } from './core/solve.mjs'
 import { loadTemplate, listTemplates, GuiBridge } from './core/gui.mjs'
 import { RunHistory, buildBoard, render as renderBoard, recordFromRun } from './core/status.mjs'
+import { gotoView, clickNavByText } from './core/navigate.mjs'
 import { foreground as readForeground } from './core/input/safety.mjs'
 import { snapshot as uiaSnapshot } from './core/input/uia.mjs'
 import * as input from './core/input/index.mjs'
@@ -475,6 +476,44 @@ export function apply(ctx) {
         return { ok: true, item: b.set({ fp: args.fingerprint, answer: args.answer, stem: args.stem || null, source: 'manual', verified: true }) }
       }
       return { ok: false, reason: 'unknown-action' }
+    },
+  })
+
+  // ── 8.4 进视图（超星导航 href=javascript:void(0) 专用） ─────────────
+  register({
+    name: 'exam_goto',
+    description: '进到超星某个视图（任务/章节/作业/考试）。导航项 href 全是 javascript:void(0)、内容 100% 在 iframe 里，所以必须"按文本点导航 → 读 iframe 真实 src → 直接 nav"：本工具就做这一步，并保证 src 里的 t=/enc= 是当次现取的（复用旧签名会得到「无权限的操作！」）。只点导航，不做任何作答。',
+    parameters: {
+      type: 'object',
+      properties: {
+        view: { type: 'string', description: '导航项文本，如「考试」「作业」「章节」' },
+        url: { type: 'string', description: '可选：先打开的课程中间页/首页地址（给就切过去再点）' },
+        dryRun: { type: 'boolean', description: 'true=只找导航项算坐标，不点（默认 false）' },
+      },
+      required: ['view'],
+    },
+    execute: async (args) => {
+      const cdp = await requireCdp()
+      if (args.url) {
+        await cdp.nav(String(args.url), { waitMs: 900 })
+        state.adapter = null   // 换了页面，适配器重新识别
+      }
+      if (args.dryRun) {
+        const { findNavExpr } = await import('./core/navigate.mjs')
+        const raw = await cdp.evaluate(findNavExpr(args.view))
+        return { ok: true, dryRun: true, found: JSON.parse(typeof raw === 'string' ? raw : JSON.stringify(raw)) }
+      }
+      const r = await gotoView(cdp, String(args.view), { waitMs: 1100 })
+      if (!r.ok) {
+        return {
+          ok: false, view: args.view, stage: r.stage, reason: r.reason,
+          frames: (r.frames || []).map((f) => ({ id: f.id, w: f.w, h: f.h, src: String(f.src || '').slice(0, 80) })),
+          hint: r.reason === 'nav-not-found'
+            ? '页面上没有这个文本的导航项：先用 exam_open 打开课程页，或换一个文本（任务/章节/作业/考试）'
+            : '点到了但没等到内容 iframe：页面可能还在加载，稍后重试或看 frames',
+        }
+      }
+      return { ok: true, view: r.view, url: r.url, src: String(r.src).slice(0, 200), from: r.from, trail: r.trail }
     },
   })
 

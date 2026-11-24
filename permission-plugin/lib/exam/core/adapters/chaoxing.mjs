@@ -106,6 +106,31 @@ const READ_JS = `(() => {
 
   // 自证伪
   if (!out.questions.length) out.anomalies.push('no-questions');
+  // 拦截页 / 空列表：超星这些页面不是"0 题"，而是"没权限/不给看/本来就没有"，
+  // 混在 no-questions 里会被当成"页面没加载好"，反复重试白费时间（交接文档 §4.4 / §3.7）
+  {
+    const bodyHead = clean(document.body.innerText).slice(0, 1200);
+    const blockers = [
+      [/无权限的操作/, 'blocked:no-permission'],
+      [/考后不允许查看|不允许查看/, 'blocked:answer-sealed'],
+      [/请先登录|登录后(?:才)?(?:能)?查看/, 'blocked:need-login'],
+      [/暂无考试|没有考试/, 'empty:no-exam'],
+      [/暂无作业|没有作业/, 'empty:no-work'],
+    ];
+    for (const [re, tag] of blockers) if (re.test(bodyHead)) out.anomalies.push(tag);
+    // 字体混淆（font-cxsecret）：题干在源码里是错字/私用码位，OCR 与人眼都不对。
+    // 一旦存进题库就是污染源，所以必须显式标记出来，禁止题库落盘。
+    try {
+      const obEls = document.querySelectorAll('font[class*="cxsecret"], .font-cxsecret, [class*="font-cx"], [class*="cx-secret"]').length;
+      const styles = Array.from(document.querySelectorAll('style, link[rel=stylesheet]')).map((n) => n.textContent || '').join(' ').slice(0, 40000);
+      const obCss = /font-cxsecret|cxsecret|cx-secret/i.test(styles);
+      const obText = /[\uE000-\uF8FF]/.test(bodyHead);   // 私用区码位：混淆字体常见特征
+      if (obEls > 0 || obCss || obText) {
+        out.anomalies.push('font-obfuscated');
+        out.fontObfuscated = { elements: obEls, css: obCss, privateUseChars: obText };
+      }
+    } catch { }
+  }
   const stems = new Set();
   for (const q of out.questions) {
     if (!q.stem) out.anomalies.push('empty-stem:' + q.index);

@@ -10,7 +10,7 @@
  *   · 任何写入前必须有答案（solve 没答案就跳过，绝不猜）
  *   · 任何结果 ok 只能来自回读（adapter.answerOne 的返回值），不能来自"我点过了"
  */
-import { DriftGuard, pollUntil, summarize, validateRead } from './guard.mjs';
+import { DriftGuard, pollUntil, summarize, validateRead, bankSafe } from './guard.mjs';
 import { solveQuestions } from './solve.mjs';
 import { sleep } from './cdp.mjs';
 
@@ -114,10 +114,12 @@ export async function runPage({ cdp, adapter, ctx, bank = null, solver = null, o
   }
 
   const sum = summarize(results);
-  if (commitBank && bank && sum.clean) {
+  // 题库安全：字体混淆的题干指纹不可信 → 只作答，不落库（否则以后会按错误指纹命中）
+  const bankOk = bankSafe(read);
+  if (commitBank && bank && sum.clean && bankOk.ok) {
     bank.commitVerified(results.map(r => ({ fp: r.fp, answer: r.answer, stem: r.stem, source: r.source, confidence: 0.95, verified: r.ok })));
   }
-  return { stage: 'done', ok: sum.clean, read, solved, plan, results, summary: sum, validation: v, timings };
+  return { stage: 'done', ok: sum.clean, read, solved, plan, results, summary: sum, validation: v, timings, bank: bankOk };
 }
 
 /**
