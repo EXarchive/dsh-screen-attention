@@ -16,6 +16,7 @@ import { createBus } from './status-bus.mjs'
 import { createFocusStore } from './focus.mjs'
 import { createControl } from './control.mjs'
 import { createInbox } from './inbox.mjs'
+import { createAct } from './act.mjs'
 
 export const name = 'dsh-screen-attention-perm'
 export const inject = ['tools', 'agents']
@@ -502,6 +503,8 @@ export function apply(ctx) {
   if (!focusStore) { try { focusStore = createFocusStore({ dir: STATUS_DIR }) } catch { } }
   if (!control) { try { control = createControl({ dir: STATUS_DIR }) } catch { } }
   if (!inboxStore) { try { inboxStore = createInbox({ dir: STATUS_DIR }) } catch { } }
+  // 目标级动作：按可见文本定位 + 多策略重试 + 验证 + 记住哪路有效（不记坐标）
+  const actor = (() => { try { return createAct({ helperCall, dir: STATUS_DIR }) } catch { return null } })()
   const state = {
     l2: new Map(),
   l3: new Map(),
@@ -4175,6 +4178,40 @@ export function apply(ctx) {
       } catch (e) {
         return { error: String((e && e.message) || e), items: [] }
       }
+    },
+  })
+
+  register({
+    name: 'saperm_act',
+    description: '目标级动作：**按可见文本操作，不传坐标**。界面变了也不用改代码——工具自己走策略链（UIA 按名字调 → OCR 定位后真实点击），失败换下一条，并记住哪条在这个窗口里对「这个名字」有效（只记策略，不记坐标，坐标一定会失效）。成功后自己验证：给了 expect 就用业务真值判（强证据），没给就看目标区域前后是否变化（返回里标 weak，不算成功）。适合"点提交/勾选/点某个链接"这类意图明确的动作。',
+    parameters: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: '可见文本：按钮名/选项名/链接名，如「提交」' },
+        action: { type: 'string', description: '目前只支持 click（默认）' },
+        windowTitle: { type: 'string', description: '目标窗口标题的一部分；省略=前台窗口' },
+        expect: {
+          type: 'object',
+          description: '成功的判据（强证据）：{ textAppears: "已提交" } 或 { textGone: "提交" }',
+          properties: { textAppears: { type: 'string' }, textGone: { type: 'string' } },
+        },
+        dryRun: { type: 'boolean', description: 'true=只定位算策略，不真动作（看它会怎么点）' },
+      },
+      required: ['target'],
+    },
+    execute: async (args) => {
+      if (!actor) return { ok: false, error: 'act-unavailable', hint: '目标级动作模块初始化失败' }
+      const r = await actor.act({
+        target: args.target,
+        action: args.action || 'click',
+        windowTitle: args.windowTitle || null,
+        expect: args.expect || null,
+        dryRun: args.dryRun === true,
+      })
+      if (r && r.ok) {
+        try { if (bus) bus.setGuard({ lastAct: { target: String(args.target).slice(0, 40), strategy: r.strategy, verifiedBy: r.verifiedBy, at: new Date().toISOString() } }) } catch { }
+      }
+      return r
     },
   })
 

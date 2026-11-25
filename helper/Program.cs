@@ -972,14 +972,29 @@ static class Uia
                 ty = el.Properties.ControlType.ValueOrDefault.ToString();
             }
             catch { }
+            // nameOk 三档：
+            //   ① 给了 name → 按精确/包含匹配
+            //   ② name 为空但给了 role → **按类型收全部**（调用方用 index 选第几个）
+            //      —— 这一步是必须的：Chromium 里 <input type=checkbox> 的 accessible name
+            //      常常是空的（label 是兄弟节点的独立 Text），按 name 永远找不到。
+            //   ③ name 与 role 都空 → 不收（避免把整棵树当候选）
             bool nameOk = !string.IsNullOrEmpty(name) && (contains
                 ? n.Contains(name, StringComparison.OrdinalIgnoreCase)
                 : string.Equals(n.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase));
+            bool roleOnly = string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(role);
             bool roleOk = string.IsNullOrEmpty(role) || string.Equals(ty, role, StringComparison.OrdinalIgnoreCase);
-            if (nameOk && roleOk)
+            if (roleOnly)
+            {
+                if (roleOk && !string.IsNullOrEmpty(ty))
+                {
+                    hits.Add(el);
+                    if (labels.Count < 8) labels.Add(ty + "|" + (n.Length > 0 ? n : "<empty>"));
+                }
+            }
+            else if (nameOk && roleOk)
             {
                 hits.Add(el);
-                if (labels.Count < 8) labels.Add(ty + "|" + n);
+                if (labels.Count < 8) labels.Add(ty + "|" + (n.Length > 0 ? n : "<empty>"));
             }
             FlaUI.Core.AutomationElements.AutomationElement child = null;
             // 单个节点取子会抛（元素失效/权限），不能因此中断整棵树 —— 实测 scanned 卡在 59 就是这么来的

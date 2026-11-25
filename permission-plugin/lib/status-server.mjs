@@ -271,6 +271,10 @@ function renderControls(c) {
     row.className = 'ctlrow';
     if (s.type === 'bool') {
       const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!v;
+      // 关键：给控件一个 accessible name。Chromium 不会把兄弟 <span> 当 label，
+      // 不加 aria-label 的话 UIA 里这个 checkbox 的 name 是空的，
+      // 自动化只能靠"标签旁路"猜——根上补上，人和工具都受益
+      cb.setAttribute('aria-label', s.label);
       cb.onchange = () => saveCtl(s.path, cb.checked);
       const badge = document.createElement('b'); badge.textContent = v ? '开' : '关'; badge.className = v ? 'ok' : 'dim';
       row.append(cb, mkLabel(s.label), badge);
