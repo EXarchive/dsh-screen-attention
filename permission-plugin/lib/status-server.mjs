@@ -12,7 +12,7 @@
  * 铁律：只读。不点鼠标、不抢前台、不改插件状态；只监听 127.0.0.1。
  */
 import { createServer } from 'node:http';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
@@ -21,7 +21,9 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const argOf = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
 const PORT = Number(argOf('--port', process.env.SA_STATUS_PORT || 9333));
-const DIR = argOf('--dir', join(HERE, '..', 'out', 'status'));
+// 与插件侧 STATUS_DIR 保持一致：PACKAGE_ROOT(=permission-plugin) 的上一级 = 仓库根
+// （VIEW_DIR / LOGS_DIR 也在仓库根 out/ 下；曾经这里少一层 '..'，导致面板读的是空目录、显示假数据）
+const DIR = argOf('--dir', join(HERE, '..', '..', 'out', 'status'));
 const NO_OPEN = argv.includes('--no-open');
 // 端口候选：9224 曾撞上 Windows 保留段（9211-9310 → EACCES），所以默认 9333 并自动顺延。
 // 查保留段：netsh int ipv4 show excludedportrange protocol=tcp
@@ -30,6 +32,39 @@ const PORT_CANDIDATES = [PORT, 9333, 9334, 9335, 18080, 28080, 38080].filter((p,
 const readJson = (f, d) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return d; } };
 const stateFile = join(DIR, 'state.json');
 const eventsFile = join(DIR, 'events.jsonl');
+const CONTROL_FILE = join(DIR, 'control.json');
+
+// 控制面默认值（与 lib/control.mjs 保持一致；面板加开关只改这里 + 前端 schema）
+const DEFAULT_CONTROLS = {
+  version: 1,
+  turbo: false,
+  localModel: { enabled: true, maxSpeed: false },
+  vision: { budgetTokensPerMin: 6000, intervalMs: 3000, frames: 4, quality: 'low', onlyChanges: true },
+  inject: { enabled: true, wake: false },
+  input: { uia: true, native: true },
+  overlay: { enabled: true, focusBox: true },
+  exam: { preferUia: true, bankWrite: true },
+  guard: { requireIdleMs: 1500 },
+};
+const deepMerge = (base, patch) => {
+  const out = Array.isArray(base) ? [...base] : { ...(base || {}) };
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (v && typeof v === 'object' && !Array.isArray(v)) out[k] = deepMerge(out[k] && typeof out[k] === 'object' ? out[k] : {}, v);
+    else out[k] = v;
+  }
+  return out;
+};
+const readControl = () => deepMerge(DEFAULT_CONTROLS, readJson(CONTROL_FILE, {}));
+function writeControl(patch) {
+  const next = deepMerge(readControl(), patch || {});
+  next.version = Number(next.version) || 1;
+  next.updatedAt = new Date().toISOString();
+  mkdirSync(DIR, { recursive: true });
+  const tmp = CONTROL_FILE + '.tmp';
+  writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+  renameSync(tmp, CONTROL_FILE);
+  return next;
+}
 
 function tailEvents(limit = 60) {
   if (!existsSync(eventsFile)) return [];
@@ -68,6 +103,14 @@ const PAGE = `<!doctype html>
   h3{font-size:13px;margin:16px 0 8px;color:var(--dim)}
   .bar{height:6px;background:#22303c;border-radius:3px;overflow:hidden;margin-top:5px}
   .bar i{display:block;height:100%;background:var(--accent)}
+  .ctlgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:9px 22px}
+  .ctlrow{display:flex;align-items:center;gap:8px;font-size:12px}
+  .ctlrow>span:first-of-type{flex:1;color:var(--dim)}
+  .ctlrow input[type=checkbox]{width:15px;height:15px;accent-color:var(--accent);cursor:pointer}
+  .ctlrow input[type=number],.ctlrow select{background:#0f1419;color:var(--fg);border:1px solid var(--line);border-radius:5px;padding:2px 6px;font-size:12px}
+  .ctlrow button{background:#22303c;color:var(--fg);border:1px solid var(--line);border-radius:5px;padding:2px 9px;cursor:pointer;font-size:12px}
+  .ctlrow button:hover{background:#2d3d4c}
+  .ctlrow b{min-width:34px;text-align:right}
 </style></head>
 <body>
 <header>
@@ -75,6 +118,7 @@ const PAGE = `<!doctype html>
   <span class="pill" id="conn">连接中…</span>
   <span class="pill" id="upd">-</span>
   <span class="pill" id="pid">pid -</span>
+  <span class="pill" id="since">插件加载于 -</span>
   <span class="pill" id="helper">helper ?</span>
   <span class="pill" id="guard">权限 ?</span>
 </header>
@@ -85,6 +129,13 @@ const PAGE = `<!doctype html>
     <div class="card"><h2>后端分布</h2><div id="byvia" class="dim">-</div><div style="font-size:11px;color:var(--dim);margin-top:6px">cdp / uia / native / click</div></div>
     <div class="card"><h2>耗时分布</h2><div id="msb" class="dim">-</div></div>
     <div class="card"><h2>Helper</h2><div class="kv"><span>状态</span><b id="hstate">-</b></div><div class="kv"><span>最后命令</span><b id="hcmd">-</b></div><div class="kv"><span>耗时</span><b id="hms">-</b></div></div>
+  </div>
+
+  <h3>控制 <span class="dim">（改动立即写入 control.json，插件 300ms 内读到）</span></h3>
+  <div class="card" style="margin-bottom:14px">
+    <div id="ctl" class="ctlgrid"></div>
+    <div class="dim" id="ctlstatus" style="margin-top:9px;font-size:12px">-</div>
+    <div class="dim" id="ctleff" style="margin-top:5px;font-size:12px">插件实际读到：等待插件上报…</div>
   </div>
 
   <h3>正在进行 <span class="dim" id="flycount"></span></h3>
@@ -109,6 +160,13 @@ async function tick() {
     document.getElementById('conn').className = 'pill on';
     document.getElementById('upd').textContent = '更新 ' + fmt(s.updatedAt);
     document.getElementById('pid').textContent = 'pid ' + (s.pid || '-');
+    // 插件加载时间：用来判断"我改的代码到底跑没跑"（文件改了但进程没重载，最容易误判）
+    const sinceEl = document.getElementById('since');
+    if (s.startedAt) {
+      const mins = Math.round((Date.now() - new Date(s.startedAt).getTime()) / 60000);
+      sinceEl.textContent = '插件加载于 ' + new Date(s.startedAt).toLocaleTimeString('zh-CN', { hour12: false }) + '（' + mins + ' 分钟前）';
+      sinceEl.className = 'pill' + (mins > 30 ? ' off' : '');
+    }
 
     const h = s.helper || {};
     const hp = document.getElementById('helper');
@@ -122,6 +180,19 @@ async function tick() {
     const gp = document.getElementById('guard');
     gp.textContent = '权限 ' + (g.killSwitch ? '急停' : (g.auth || '未授权'));
     gp.className = 'pill ' + (g.killSwitch ? 'off' : (g.auth === 'granted' ? 'on' : ''));
+    // 插件视角的开关（不是文件内容）：用来回答"我点的开关到底有没有被插件读到"
+    const eff = g.control;
+    const effEl = document.getElementById('ctleff');
+    effEl.textContent = eff
+      ? '插件实际读到：turbo=' + (eff.turbo ? '开' : '关')
+        + ' · 本地模型=' + (eff.localModel && eff.localModel.enabled ? '开' : '关')
+        + (eff.localModel && eff.localModel.maxSpeed ? '(跳过VLM)' : '')
+        + ' · 视觉预算=' + (eff.vision ? eff.vision.budgetTokensPerMin : '?') + '/分'
+        + ' · 注入=' + (eff.inject && eff.inject.enabled ? '开' : '关') + (eff.inject && eff.inject.wake ? '(唤醒)' : '')
+        + ' · 浮窗=' + (eff.overlay && eff.overlay.enabled ? '开' : '关')
+        + (eff.updatedAt ? ' · 配置时间 ' + new Date(eff.updatedAt).toLocaleTimeString('zh-CN') : '')
+      : '插件实际读到：等待上报（若插件已加载超过 10 分钟仍未出现，说明运行的是不支持控制面的旧版本，重启 dsh 即可）';
+    effEl.className = eff ? 'dim' : 'dim';
 
     const st = s.stats || {};
     document.getElementById('total').textContent = st.total || 0;
@@ -159,7 +230,80 @@ async function tick() {
     c.className = 'pill off';
   }
 }
-tick(); setInterval(tick, 1000);
+// ── 控制面 UI（数据驱动：加开关只改 CTL_SCHEMA） ─────────────────────
+const CTL_SCHEMA = [
+  { path: 'turbo', type: 'bool', label: '最大速度 / 不计 token' },
+  { path: 'localModel.enabled', type: 'bool', label: '启用本地模型 (VLM)' },
+  { path: 'localModel.maxSpeed', type: 'bool', label: '只看速度（跳过 VLM）' },
+  { path: 'vision.budgetTokensPerMin', type: 'num', label: '视觉流预算 token/分', min: 0, max: 60000, step: 500 },
+  { path: 'vision.intervalMs', type: 'num', label: '视觉流间隔 ms', min: 800, max: 60000, step: 100 },
+  { path: 'vision.frames', type: 'num', label: '每次拼帧数', min: 1, max: 12, step: 1 },
+  { path: 'vision.quality', type: 'sel', label: '清晰度', options: ['low', 'standard', 'high', 'ultra'] },
+  { path: 'vision.onlyChanges', type: 'bool', label: '只在有变化时发图' },
+  { path: 'inject.enabled', type: 'bool', label: '允许自动注入会话' },
+  { path: 'inject.wake', type: 'bool', label: '注入立刻唤醒（打断）' },
+  { path: 'input.uia', type: 'bool', label: '允许 UIA 后台点击' },
+  { path: 'input.native', type: 'bool', label: '允许原生鼠标 (SendInput)' },
+  { path: 'overlay.enabled', type: 'bool', label: '显示浮窗' },
+  { path: 'overlay.focusBox', type: 'bool', label: '画焦点红框' },
+  { path: 'exam.preferUia', type: 'bool', label: '答题优先 UIA' },
+  { path: 'exam.bankWrite', type: 'bool', label: '允许写题库' },
+  { path: 'guard.requireIdleMs', type: 'num', label: '用户空闲阈值 ms', min: 0, max: 10000, step: 100 },
+];
+const getPath = (o, p) => p.split('.').reduce((a, k) => (a == null ? undefined : a[k]), o);
+const setPath = (o, p, v) => { const ks = p.split('.'); let t = o; for (let i = 0; i < ks.length - 1; i++) { t[ks[i]] = t[ks[i]] || {}; t = t[ks[i]]; } t[ks[ks.length - 1]] = v; };
+const mkLabel = (t) => { const s = document.createElement('span'); s.textContent = t; return s; };
+
+async function loadControls() {
+  try {
+    const c = await (await fetch('/api/control', { cache: 'no-store' })).json();
+    renderControls(c);
+  } catch { document.getElementById('ctlstatus').textContent = '控制面读取失败（服务端未就绪）'; }
+}
+
+function renderControls(c) {
+  const box = document.getElementById('ctl');
+  if (!box) return;
+  box.innerHTML = '';
+  for (const s of CTL_SCHEMA) {
+    const v = getPath(c, s.path);
+    const row = document.createElement('div');
+    row.className = 'ctlrow';
+    if (s.type === 'bool') {
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!v;
+      cb.onchange = () => saveCtl(s.path, cb.checked);
+      const badge = document.createElement('b'); badge.textContent = v ? '开' : '关'; badge.className = v ? 'ok' : 'dim';
+      row.append(cb, mkLabel(s.label), badge);
+    } else if (s.type === 'num') {
+      const n = document.createElement('input'); n.type = 'number'; n.value = v; n.min = s.min; n.max = s.max; n.step = s.step;
+      const btn = document.createElement('button'); btn.textContent = '设'; btn.onclick = () => saveCtl(s.path, Number(n.value));
+      row.append(mkLabel(s.label + (s.path === 'vision.budgetTokensPerMin' ? '（0=不限）' : '')), n, btn);
+    } else {
+      const sel = document.createElement('select');
+      for (const o of s.options) { const op = document.createElement('option'); op.value = o; op.textContent = o; if (o === v) op.selected = true; sel.append(op); }
+      sel.onchange = () => saveCtl(s.path, sel.value);
+      row.append(mkLabel(s.label), sel);
+    }
+    box.append(row);
+  }
+  const st = document.getElementById('ctlstatus');
+  st.textContent = '配置更新于 ' + (c.updatedAt ? new Date(c.updatedAt).toLocaleString('zh-CN') : '默认值')
+    + (c.turbo ? ' · turbo 生效中：视觉流不限 token、跳过本地 VLM、注入即时唤醒' : '');
+}
+
+async function saveCtl(path, value) {
+  try {
+    const patch = {}; setPath(patch, path, value);
+    const r = await fetch('/api/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) });
+    const j = await r.json();
+    if (j.ok) renderControls(j.control);
+    else document.getElementById('ctlstatus').textContent = '保存失败: ' + (j.error || '');
+  } catch (e) {
+    document.getElementById('ctlstatus').textContent = '保存失败: ' + String(e.message || e);
+  }
+}
+
+tick(); setInterval(tick, 1000); loadControls();
 </script>
 </body></html>`;
 
@@ -179,6 +323,21 @@ const server = createServer((req, res) => {
     if (url.pathname === '/api/events') {
       const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || 60)));
       return json(200, { dir: DIR, events: tailEvents(limit) });
+    }
+    if (url.pathname === '/api/control') {
+      if (req.method === 'GET') return json(200, readControl());
+      if (req.method === 'POST') {
+        let body = '';
+        req.on('data', (ch) => { body += ch; if (body.length > 64 * 1024) req.destroy(); });
+        req.on('end', () => {
+          let patch = {};
+          try { patch = body ? JSON.parse(body) : {}; } catch { return json(400, { ok: false, error: 'bad-json' }); }
+          try { return json(200, { ok: true, control: writeControl(patch) }); }
+          catch (e) { return json(500, { ok: false, error: String(e.message || e) }); }
+        });
+        return;
+      }
+      return json(405, { ok: false, error: 'method-not-allowed' });
     }
     if (url.pathname === '/api/ping') return json(200, { ok: true, dir: DIR, at: new Date().toISOString() });
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });

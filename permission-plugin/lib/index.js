@@ -14,6 +14,7 @@ import { apply as applyExam } from './exam/tools.js'
 import { setHelperBridge as setExamHelperBridge } from './exam/core/input/helper.mjs'
 import { createBus } from './status-bus.mjs'
 import { createFocusStore } from './focus.mjs'
+import { createControl } from './control.mjs'
 
 export const name = 'dsh-screen-attention-perm'
 export const inject = ['tools', 'agents']
@@ -60,6 +61,8 @@ const STATUS_DIR = join(PACKAGE_ROOT, '..', 'out', 'status')
 let bus = null
 // 焦点流：AI 看/点哪里 → 浮窗与面板；人拖框 → AI 可读
 let focusStore = null
+// 控制面：面板上的开关（turbo / 本地模型 / 注入 / UIA / 原生输入 …）
+let control = null
 // 后台网页渲染用的隔离 profile：绝不挂到用户真实 Edge/Chrome profile 上（铁律 2026-11-15）
 const WEB_ISO_DIR = join(PACKAGE_ROOT, '..', 'out', 'web-iso')
 // browser.mjs 读这个变量决定 user-data-dir；用插件目录而不是 TEMP，重启后登录态还在
@@ -377,6 +380,10 @@ function releaseHelper() {
 
 function helperCall(cmd, args = {}, timeoutMs = 35000) {
   const t0 = Date.now()
+  // 控制面：面板关掉浮窗后，所有 overlay_* 直接跳过 —— 一处生效，不用改每个调用点
+  if (cmd.startsWith('overlay_') && control && !control.isOn('overlay.enabled')) {
+    return Promise.resolve({ ok: false, skipped: true, reason: 'overlay-disabled-by-panel' })
+  }
   // 在飞请求也算持有：否则空闲计时器可能在请求途中把 helper 关掉；
   // 结束后归还，refs 归 0 时重新武装空闲退出。
   acquireHelper()
@@ -481,6 +488,7 @@ export function apply(ctx) {
   // 状态面板的事件总线（面板服务是独立进程，读 out/status/state.json）
   if (!bus) { try { bus = createBus({ dir: STATUS_DIR }) } catch { } }
   if (!focusStore) { try { focusStore = createFocusStore({ dir: STATUS_DIR }) } catch { } }
+  if (!control) { try { control = createControl({ dir: STATUS_DIR }) } catch { } }
   const state = {
     l2: new Map(),
   l3: new Map(),
@@ -658,6 +666,10 @@ export function apply(ctx) {
   // 变化摘要 → 注入当前发起方 agent（inject 不唤醒：对话不中断；steer 唤醒：空闲同步开轮次）
   async function injectToSession(body, jpegB64, agentIdOverride = null) {
     try {
+      // 控制面：面板关了注入就彻底不发（连日志都不写，避免"看起来发了"）
+      const ctl = control ? control.effective() : null
+      if (ctl && ctl.inject && ctl.inject.enabled === false) return
+      const wantWake = ctl && ctl.inject ? ctl.inject.wake === true : state.linkWake
       // 优先定向到发起观察任务的 agent（会话），避免依赖 currentInitiator（观察场景可能取空）
       let initiator = undefined
       const wantId = agentIdOverride || state.taskAgentId
@@ -692,7 +704,7 @@ export function apply(ctx) {
       // 投递：宿主 V4 对 source 形状是硬拒（整批追加失败），探测不到版本时按旧形状投会挂，
       // 所以按报错就地重投一次生产者 kind，不让一次 notice 把整轮追加带走。
       const deliver = (msg) => {
-        if (state.linkWake) {
+        if (wantWake) {
           console.log('[sa-perm] 变化已 steer 唤醒')
           return initiator.steer(msg)
         }
@@ -752,11 +764,18 @@ export function apply(ctx) {
 
         const tokens = imageTokens(r.canvasW, r.canvasH)
         let textOnly = false
-        if (vs.tokensThisMin + tokens > vs.budgetTokensPerMin) {
+        // budgetTokensPerMin === 0 表示不限（turbo / 面板上把预算拖到 0）
+        if (vs.budgetTokensPerMin > 0 && vs.tokensThisMin + tokens > vs.budgetTokensPerMin) {
           textOnly = true
           vs.degraded++
           // 降级：把图缩小一半（下一次起生效），保证"还能看"但更省
           vs.maxW = snapWidth(Math.max(420, Math.round(vs.maxW / 2)))
+        }
+        // 串联焦点流：这一轮看到的区域就是"AI 此刻关注的地方"（浮窗与面板都据此显示）
+        if (focusStore && !isStatic) {
+          try {
+            focusStore.push({ source: 'ai', kind: 'rect', rect: r.rect || vs.region || null, label: '视觉流 #' + (vs.seq + 1) })
+          } catch {}
         }
 
         vs.seq++
@@ -1283,6 +1302,22 @@ export function apply(ctx) {
         const t0 = Date.now()
         try {
           const v = sanitizeJson(await def.execute(args || {}, ...rest))
+          // 让面板能看到"插件实际读到的开关"，而不是只看文件里写了什么
+          try {
+            if (control && bus) {
+              const eff = control.effective()
+              bus.setGuard({
+                control: {
+                  turbo: eff.turbo === true,
+                  localModel: eff.localModel,
+                  vision: { budgetTokensPerMin: eff.vision.budgetTokensPerMin, intervalMs: eff.vision.intervalMs, frames: eff.vision.frames, onlyChanges: eff.vision.onlyChanges },
+                  inject: eff.inject,
+                  overlay: eff.overlay,
+                  updatedAt: eff.updatedAt || null,
+                },
+              })
+            }
+          } catch { }
           bus.end(item, {
             ok: !(v && v.ok === false),
             via: (v && (v.via || (v.data && v.data.via))) || null,
@@ -1918,17 +1953,27 @@ export function apply(ctx) {
       if (ctx.agents && typeof ctx.agents.currentInitiator === 'function') {
         try { const a = ctx.agents.currentInitiator(); if (a && a.id) state.visionAgentId = a.id } catch {}
       }
-      const region = (args.w > 0 && args.h > 0) ? { x: clampInt(args.x, 0, -100000, 100000), y: clampInt(args.y, 0, -100000, 100000), w: clampInt(args.w, 0, 1, 20000), h: clampInt(args.h, 0, 1, 20000) } : null
+      // 控制面：面板上的 vision.* 与 turbo 作为默认值（显式传参优先）
+      const ctlVision = (() => { try { return control ? control.effective().vision : null } catch { return null } })()
+      const argOr = (v, d) => (v === undefined || v === null ? d : v)
+      // 串联：没指定区域就用焦点流当前焦点（AI 正在看哪，视觉流就盯哪）
+      let region = (args.w > 0 && args.h > 0) ? { x: clampInt(args.x, 0, -100000, 100000), y: clampInt(args.y, 0, -100000, 100000), w: clampInt(args.w, 0, 1, 20000), h: clampInt(args.h, 0, 1, 20000) } : null
+      if (!region && focusStore) {
+        try {
+          const cur = focusStore.current()
+          if (cur && cur.rect && cur.rect.w > 40 && cur.rect.h > 40) region = cur.rect
+        } catch {}
+      }
       const vs = {
         seq: 0, polls: 0, injections: 0, skippedStatic: 0, degraded: 0,
         tokensThisMin: 0, tokensTotal: 0, windowStart: Date.now(),
         startedAt: Date.now(), stopped: false, lastError: null,
-        intervalMs: clampInt(args.intervalMs, 3000, 800, 60000),
-        frames: clampInt(args.frames, 4, 1, 12),
-        maxW: snapWidth(qualityWidth(args.quality) || 798),
-        budgetTokensPerMin: clampInt(args.budgetTokensPerMin, 6000, 500, 60000),
+        intervalMs: clampInt(argOr(args.intervalMs, ctlVision ? ctlVision.intervalMs : 3000), 3000, 800, 60000),
+        frames: clampInt(argOr(args.frames, ctlVision ? ctlVision.frames : 4), 4, 1, 12),
+        maxW: snapWidth(qualityWidth(argOr(args.quality, ctlVision ? ctlVision.quality : null)) || 798),
+        budgetTokensPerMin: clampInt(argOr(args.budgetTokensPerMin, ctlVision ? ctlVision.budgetTokensPerMin : 6000), 6000, 0, 60000),
         maxInjections: clampInt(args.maxInjections, 0, 0, 1000),
-        onlyChanges: args.onlyChanges !== false,
+        onlyChanges: args.onlyChanges !== undefined ? args.onlyChanges !== false : (ctlVision ? ctlVision.onlyChanges !== false : true),
         deadline: clampInt(args.seconds, 0, 0, 7200) > 0 ? Date.now() + clampInt(args.seconds, 0, 0, 7200) * 1000 : 0,
         region,
       }
@@ -3333,6 +3378,33 @@ export function apply(ctx) {
   //   1) 非 Windows：内置 exe 不可用，交给 SA_OLLAMA_URL 指向外部 ollama
   //   2) vendor 未装配：给出一行可复制的装配命令，不静默失败
   //   3) 服务在跑但没有我们的模型：提示怎么拉，而不是让 VLM 报 fetch failed
+  /**
+   * 控制面：本地模型（VLM）总门。
+   * 面板上关掉 localModel.enabled，或开了 turbo（= 最大速度，跳过 VLM），
+   * 所有 VLM 类工具一律 skipped 返回，并指路到纯本地的 OCR/检测工具。
+   * 不做"静默降级成 VLM 慢速"——用户关它就是为了不慢。
+   */
+  function vlmGate() {
+    try {
+      const lm = control ? control.effective().localModel : null
+      if (!lm) return null
+      // 先判"为速度跳过"（turbo），再判"用户主动关"：两者都跳过，但原因不同、指引也不同
+      if (lm.maxSpeed === true) {
+        return {
+          ok: false, skipped: true, reason: 'local-model-maxspeed',
+          hint: '最大速度模式（turbo 或面板开了跳过 VLM）：改用 saperm_see / saperm_recognize（纯本地 OCR/检测，快且不烧 token）',
+        }
+      }
+      if (lm.enabled === false) {
+        return {
+          ok: false, skipped: true, reason: 'local-model-disabled',
+          hint: '面板已关闭本地模型：改用 saperm_see / saperm_recognize / saperm_ocr（纯本地，不走 VLM）',
+        }
+      }
+    } catch {}
+    return null
+  }
+
   async function ensureOllama() {
     if (process.platform !== 'win32') {
       if (await ollamaAlive(false)) return { running: true, started: false, via: 'external', platform: process.platform }
@@ -3565,6 +3637,7 @@ export function apply(ctx) {
       },
     },
     execute: async (args) => {
+      const _gate = vlmGate(); if (_gate) return _gate
       const _rt = await ensureOllama()
       if (!_rt.running) throw new Error('VLM 运行时不可用：' + (_rt.reason || 'ollama 未启动') + (_rt.fix ? ' ｜ 修复：' + _rt.fix : ''))
       if (_rt.hasModel === false) throw new Error('模型未就绪：' + (_rt.reason || (OLLAMA_MODEL + ' 不在已拉取列表')) + (_rt.fix ? ' ｜ 修复：' + _rt.fix : ''))
@@ -3649,6 +3722,7 @@ export function apply(ctx) {
 
       // VLM 前置检查放在取图之前：环境没就绪就没必要先截一张图
       if (wantVlm) {
+        const _gate = vlmGate(); if (_gate) return _gate
         const rt = await ensureOllama()
         if (!rt.running) throw new Error('VLM 运行时不可用：' + (rt.reason || 'ollama 未启动') + (rt.fix ? ' ｜ 修复：' + rt.fix : ''))
         if (rt.hasModel === false) throw new Error('模型未就绪：' + (rt.reason || (OLLAMA_MODEL + ' 不在已拉取列表')) + (rt.fix ? ' ｜ 修复：' + rt.fix : ''))
@@ -3763,6 +3837,7 @@ export function apply(ctx) {
       },
     },
     execute: async (args) => {
+      const _gate = vlmGate(); if (_gate) return _gate
       const _rt = await ensureOllama()
       if (!_rt.running) throw new Error('VLM 运行时不可用：' + (_rt.reason || 'ollama 未启动') + (_rt.fix ? ' ｜ 修复：' + _rt.fix : ''))
       if (_rt.hasModel === false) throw new Error('模型未就绪：' + (_rt.reason || (OLLAMA_MODEL + ' 不在已拉取列表')) + (_rt.fix ? ' ｜ 修复：' + _rt.fix : ''))
@@ -3998,6 +4073,7 @@ export function apply(ctx) {
       const act = String(args.action || '')
       if (act === 'start') {
         if (narrate.running) return { running: true, already: true, narrations: narrate.count }
+        const _gate = vlmGate(); if (_gate) return _gate
         const rt = await ensureOllama()
         if (!rt.running) throw new Error('VLM 运行时不可用：' + (rt.reason || '') + (rt.fix ? ' ｜ 修复：' + rt.fix : ''))
         if (rt.hasModel === false) throw new Error('模型未就绪：' + (rt.reason || OLLAMA_MODEL) + (rt.fix ? ' ｜ 修复：' + rt.fix : ''))
