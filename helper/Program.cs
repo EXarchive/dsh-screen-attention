@@ -648,13 +648,17 @@ static class Win
             string t = sb.ToString();
             if (t.Length == 0) return true;
             RECT r; if (!GetWindowRect(h, out r)) return true;
-            if (r.R - r.L < 80 || r.B - r.T < 60) return true;
+            // 最小化窗口的 GetWindowRect 是 (-32000,-32000,160,28)，高度 28 —— 被尺寸过滤掉后
+            // 整台机器的窗口列表就"少了"它，调用方会误判成"窗口被关了"（2026-11-26 踩过）。
+            // 所以最小化窗口一律保留，用 min 标记，让调用方自己决定要不要恢复。
+            bool min = IsIconic(h);
+            if (!min && (r.R - r.L < 80 || r.B - r.T < 60)) return true;
             var cb = new StringBuilder(256); GetClassName(h, cb, 256);
             uint pid; GetWindowThreadProcessId(h, out pid);
             list.Add(new Dictionary<string, object> {
                 { "hwnd", (long)h.ToInt64() }, { "title", t }, { "cls", cb.ToString() },
                 { "x", r.L }, { "y", r.T }, { "w", r.R - r.L }, { "h", r.B - r.T },
-                { "pid", pid }, { "fg", h == fg },
+                { "pid", pid }, { "fg", h == fg }, { "min", min },
             });
             return true;
         }, IntPtr.Zero);
@@ -3013,6 +3017,11 @@ class Program
     // 为什么需要：本机存在持续的微小输入事件（实测 idle 在 0~700ms 之间跳），
     // 让位检查几乎总是失败，连续自动化（如连续画几笔）会被自己挡住。
     // 默认仍让位；只有调用方明确知道用户已授权时才传 force。
+    // UIA 全树缓存（见 case "uia"）。注入类命令执行后必须清空——界面变了。
+    static readonly Dictionary<long, (long at, object items)> UiaCache = new Dictionary<long, (long, object)>();
+    static readonly object UiaCacheLock = new object();
+    static void InvalidateUiaCache() { lock (UiaCacheLock) { UiaCache.Clear(); } }
+
     static bool _forceInject = false;
 
     static void GuardInject()
@@ -3021,6 +3030,7 @@ class Program
         {
             if (locked) throw new Exception("LOCKED: 注入已锁定（热键或 stop 命令）");
         }
+        InvalidateUiaCache();   // 即将注入 → 界面要变，UIA 缓存作废
         if (_forceInject) return;   // 显式 force：跳过让位（仍受 locked 约束）
         // 让位语义：用户点击审批"允许"按钮本身是输入活动，注入立即执行必然撞车。
         // 等待用户停止操作（IdleMs >= 阈值）再注入，最多等 5s；持续操作才报 USER_ACTIVE。
@@ -3479,8 +3489,22 @@ class Program
             case "uia":
                 {
                     long hwnd = req.TryGetProperty("hwnd", out var phw) ? phw.GetInt64() : 0;
+                    int ttl = req.TryGetProperty("ttlMs", out var pttl) ? pttl.GetInt32() : 700;
+                    // 缓存：连续操作同一个窗口时，UIA 全树 DFS 要 2~3s（每节点一次跨进程 COM），
+                    // 而这几百毫秒内界面几乎不会变。命中缓存后 locate/act 从 3s 降到几十 ms。
+                    lock (UiaCacheLock)
+                    {
+                        if (ttl > 0 && UiaCache.TryGetValue(hwnd, out var hit)
+                            && Environment.TickCount64 - hit.at < ttl)
+                            return new { items = hit.items, cached = true };
+                    }
                     var items = Uia.Run(hwnd);
-                    return new { items };
+                    lock (UiaCacheLock)
+                    {
+                        UiaCache[hwnd] = (Environment.TickCount64, items);
+                        if (UiaCache.Count > 24) UiaCache.Clear();   // 防泄漏
+                    }
+                    return new { items, cached = false };
                 }
             case "ocr_file":
                 {

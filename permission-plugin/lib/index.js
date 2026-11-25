@@ -180,7 +180,8 @@ function imageTokens(w, h) {
 // 参照 see-now 的实测档位，换算到本插件（token 按 42px 格算）：
 //   low 798  → 约 242 token/张
 //   high 1260 → 约 590 token/张
-const QUALITY_W = Object.freeze({ low: 798, standard: 1050, high: 1260, ultra: 1596 })
+//   max 2048 → 1:1 原图（验收用：1px 线条在缩放下会被抹掉，会让人误判"画歪了"）
+const QUALITY_W = Object.freeze({ low: 798, standard: 1050, high: 1260, ultra: 1596, max: 2048 })
 
 function qualityWidth(q) {
   const v = QUALITY_W[String(q || '').toLowerCase()]
@@ -1807,8 +1808,8 @@ export function apply(ctx) {
         action: { type: 'string', description: 'list（默认）/ shot（抓图）' },
         title: { type: 'string', description: '窗口标题的一部分（子串匹配）' },
         hwnd: { type: 'integer', description: '窗口句柄（比标题更准）' },
-        quality: { type: 'string', description: 'low=798 / standard=1050 / high=1260（默认）/ ultra=1596' },
-        maxW: { type: 'integer', description: '输出最大宽度（覆盖 quality）' },
+        quality: { type: 'string', description: 'low=798 / standard=1050 / high=1260（默认）/ ultra=1596 / max=2048（1:1 原图，验收细节用）' },
+        maxW: { type: 'integer', description: '输出最大宽度（覆盖 quality，上限 2048）' },
       },
     },
     execute: async (args) => {
@@ -1821,7 +1822,7 @@ export function apply(ctx) {
           windows: list.map((x) => ({ hwnd: x.hwnd, title: String(x.title).slice(0, 70), w: x.w, h: x.h, x: x.x, y: x.y, fg: x.fg })),
         }
       }
-      const maxW = args.maxW ? Math.min(2000, args.maxW) : snapWidth(qualityWidth(args.quality) || 1260)
+      const maxW = args.maxW ? Math.min(2048, Math.max(120, args.maxW)) : snapWidth(qualityWidth(args.quality) || 1260)
       const r = await helperCall('window_capture', { hwnd: Number(args.hwnd) || 0, title: String(args.title || ''), maxW }, 20000)
       if (!r || !r.ok) return { ok: false, error: (r && r.error) || '抓取失败' }
       const path = saveShot(r.jpegB64, 'window')
@@ -2420,6 +2421,7 @@ export function apply(ctx) {
         keyword: { type: 'string', description: '要查找的文字（必填）' },
         scale: { type: 'number', description: 'OCR 放大倍数（默认 1；2 更清晰但更慢）' },
         full: { type: 'boolean', description: 'true=全屏扫描；默认只扫前台窗口（快 3~10 倍）' },
+        hwnd: { type: 'integer', description: '只扫这个窗口（推荐：定位不该依赖谁是前台；saperm_window list 能拿 hwnd）' },
         ocrOnly: { type: 'boolean', description: 'true=跳过 UIA 通道，只做 OCR' },
         maxMs: { type: 'integer', description: '耗时预算毫秒（默认 1900）' },
       },
@@ -2438,13 +2440,17 @@ export function apply(ctx) {
       const stages = {}
       let winList = []
       try { const w = await helperCall('windows'); winList = (w && w.windows) || [] } catch {}
-      const fg = winList.find((x) => x.fg)
+      // 指定 hwnd 时优先用它：定位不该依赖"谁是前台"（DSH 自己会抢焦点，实测会扫到
+      // DSH 的工具调用记录而不是目标窗口）
+      const want = args.hwnd ? winList.find((x) => Number(x.hwnd) === Number(args.hwnd)) : null
+      const fg = want || winList.find((x) => x.fg)
       const pg = winList.find((x) => x.cls === 'Progman')
       try {
         // 通道1：UIA（最快；桌面图标 + 前台控件）
         const tU = Date.now()
         if (!args.ocrOnly) {
-          const hwnds = pg ? [pg.hwnd, 0] : [0]
+          // 指定了 hwnd 就只扫它（并在 UIA 里也带上它，保证窗口内控件能被找到）
+          const hwnds = args.hwnd ? [Number(args.hwnd)] : (pg ? [pg.hwnd, 0] : [0])
           for (const hw of hwnds) {
             try {
               const u = await helperCall('uia', hw === 0 ? {} : { hwnd: hw })

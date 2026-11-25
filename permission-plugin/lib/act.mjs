@@ -160,8 +160,12 @@ export function createAct({ helperCall, dir }) {
     let others = [];
     try {
       const w = await helperCall('windows', {});
+      // 跨窗口兜底最多扫 4 个：每个窗口的 UIA DFS 要 0.5~3s，
+      // 全扫 11 个就是 9 秒（实测），而菜单/弹层几乎总在最近激活的窗口里。
       others = ((w && w.windows) || [])
-        .filter((x) => x.hwnd !== hwnd && x.w >= 60 && x.h >= 40)
+        .filter((x) => x.hwnd !== hwnd && !x.min && x.w >= 60 && x.h >= 40)
+        .sort((a, b) => (Number(!!b.fg) - Number(!!a.fg)) || (b.w * b.h - a.w * a.h))
+        .slice(0, 4)
         .map((x) => ({ hwnd: x.hwnd, title: String(x.title || '').slice(0, 40) }));
     } catch { }
 
