@@ -15,6 +15,7 @@ import { setHelperBridge as setExamHelperBridge } from './exam/core/input/helper
 import { createBus } from './status-bus.mjs'
 import { createFocusStore } from './focus.mjs'
 import { createControl } from './control.mjs'
+import { createInbox } from './inbox.mjs'
 
 export const name = 'dsh-screen-attention-perm'
 export const inject = ['tools', 'agents']
@@ -63,6 +64,12 @@ let bus = null
 let focusStore = null
 // 控制面：面板上的开关（turbo / 本地模型 / 注入 / UIA / 原生输入 …）
 let control = null
+// 持续视觉流的状态放模块级：dispose() 在 apply 外，必须能停掉它。
+// 否则热重载后旧 while 循环还持有闭包继续截屏+注入，stop 也停不掉（真踩过）。
+let visionStream = null
+let lastVisionStats = null
+// 收件箱（插件 → AI 的持久通道；inject 落空时消息不丢）
+let inboxStore = null
 // 后台网页渲染用的隔离 profile：绝不挂到用户真实 Edge/Chrome profile 上（铁律 2026-11-15）
 const WEB_ISO_DIR = join(PACKAGE_ROOT, '..', 'out', 'web-iso')
 // browser.mjs 读这个变量决定 user-data-dir；用插件目录而不是 TEMP，重启后登录态还在
@@ -481,6 +488,11 @@ export function sanitizeJson(v) {
   }
 
 export function dispose() {
+  // 先停掉插件自己的后台循环，再收 runtime：
+  // 热重载时旧循环持有闭包，不显式停会继续截屏/注入（stop 也够不到它）。
+  try {
+    if (visionStream) { visionStream.stopped = true; visionStream = null }
+  } catch {}
   return killAllRuntime()
 }
 
@@ -489,6 +501,7 @@ export function apply(ctx) {
   if (!bus) { try { bus = createBus({ dir: STATUS_DIR }) } catch { } }
   if (!focusStore) { try { focusStore = createFocusStore({ dir: STATUS_DIR }) } catch { } }
   if (!control) { try { control = createControl({ dir: STATUS_DIR }) } catch { } }
+  if (!inboxStore) { try { inboxStore = createInbox({ dir: STATUS_DIR }) } catch { } }
   const state = {
     l2: new Map(),
   l3: new Map(),
@@ -664,11 +677,26 @@ export function apply(ctx) {
   }
 
   // 变化摘要 → 注入当前发起方 agent（inject 不唤醒：对话不中断；steer 唤醒：空闲同步开轮次）
-  async function injectToSession(body, jpegB64, agentIdOverride = null) {
+  async function injectToSession(body, jpegB64, agentIdOverride = null, meta = null) {
+    const kind = (meta && meta.kind) || 'notice'
+    // ① 永远先落收件箱：Agent.inject 的语义是"不唤醒，排队到下个 pre-step"，
+    //    AI 没在跑回合时它就永远看不到 —— 收件箱是唯一不丢消息的通道。
+    let inboxId = null
     try {
-      // 控制面：面板关了注入就彻底不发（连日志都不写，避免"看起来发了"）
+      const it = inboxStore ? inboxStore.push({
+        kind,
+        text: String(body || ''),
+        data: jpegB64 ? { hasImage: true, ...(meta && meta.data ? meta.data : {}) } : (meta && meta.data ? meta.data : null),
+        dedupeKey: meta && meta.dedupeKey ? meta.dedupeKey : null,
+      }) : null
+      inboxId = it ? it.id : null
+    } catch { }
+    try {
+      // 控制面：面板关了"注入"= 不打断 AI，但消息仍留在收件箱里可查
       const ctl = control ? control.effective() : null
-      if (ctl && ctl.inject && ctl.inject.enabled === false) return
+      if (ctl && ctl.inject && ctl.inject.enabled === false) {
+        return { delivered: false, reason: 'inject-disabled', inboxId }
+      }
       const wantWake = ctl && ctl.inject ? ctl.inject.wake === true : state.linkWake
       // 优先定向到发起观察任务的 agent（会话），避免依赖 currentInitiator（观察场景可能取空）
       let initiator = undefined
@@ -680,8 +708,8 @@ export function apply(ctx) {
         initiator = ctx.agents && ctx.agents.currentInitiator ? ctx.agents.currentInitiator() : undefined
       }
       if (!initiator || typeof initiator.inject !== 'function') {
-        console.log('[sa-perm] 无发起方 agent，跳过变化注入:', body.slice(0, 60))
-        return
+        console.log('[sa-perm] 无发起方 agent，跳过变化注入（已落收件箱）:', body.slice(0, 60))
+        return { delivered: false, reason: 'no-initiator', inboxId }
       }
       appendObservationLog({ type: 'inject', body, withImage: !!jpegB64 })
       const content = [{ type: 'text', text: body }]
@@ -722,17 +750,17 @@ export function apply(ctx) {
         await deliver({ ...msg, source: noticeSourceFor({ header: { version: 4 } }) })
       }
       await deliverChecked(message)
+      return { delivered: true, via: wantWake ? 'steer' : 'inject', inboxId }
     } catch (e) {
-      console.log('[sa-perm] 注入失败: ' + ((e && e.message) || e))
+      console.log('[sa-perm] 注入失败（已落收件箱）: ' + ((e && e.message) || e))
+      return { delivered: false, reason: 'throw: ' + String((e && e.message) || e).slice(0, 80), inboxId }
     }
   }
   // ===== 持续视觉流（saperm_vision_stream）=====
   // 为什么要一个自己的循环：模型每要一张图就要一个回合，几十秒的观察就是几十个回合。
   // 这里把"采集→挑变化帧→拼图→注入"放进插件内部定时器，模型只在收到注入时被唤醒，
   // 且静止画面直接跳过 —— 这样才可能"持续看着"而不烧穿上下文。
-  let visionStream = null
-  let lastVisionStats = null   // 停止后仍能看到"刚才跑了多少"（否则 status 全 0，等于查不到）
-
+  // 注意：visionStream / lastVisionStats 是模块级变量（见文件顶部），dispose() 才能停掉循环。
   const visionSnapshot = (vs) => vs ? ({
     seq: vs.seq, polls: vs.polls, injections: vs.injections, skippedStatic: vs.skippedStatic,
     tokensThisMin: vs.tokensThisMin, tokensTotal: vs.tokensTotal, budgetTokensPerMin: vs.budgetTokensPerMin,
@@ -3625,7 +3653,7 @@ export function apply(ctx) {
   }
   register({
     name: 'saperm_vlm',
-    description: '本地视觉理解（Qwen2.5-VL）：直接问画面里有什么，返回中文描述。热启动约 0.8 秒。可指定窗口(hwnd)或屏幕区域，不给则全屏。与 saperm_see 不同——它给的是「画面内容」不是「文字/标签」。L0 观察',
+    description: '本地视觉理解（VLM 生成）：直接问画面里有什么，返回一段描述。**实测约 10 秒/次**（qwen3-vl:4b 会先输出 thinking；换 qwen2.5vl:7b 且 prompt 短时可到 1–3 秒），显存占用明显。只有需要“描述/判断/布局”这类语义时才用；只想读文字或找元素请用 saperm_recognize（OCR+UIA，约 1.5 秒）。面板 turbo 或关掉 localModel.vision 时本工具会被跳过。L0 观察',
     parameters: {
       type: 'object',
       properties: {
@@ -4151,6 +4179,35 @@ export function apply(ctx) {
   })
 
   register({
+    name: 'saperm_inbox',
+    description: '插件给你的收件箱（持久，跨会话）。插件在你不跑回合时观察到的事都落在这里：视觉流变化、观察任务完成、答题失败、helper 异常等。Agent.inject 只在你有活跃回合时送达，所以这是唯一不会丢的通道。action: take（取走并清空，默认）/ peek（只看不清）/ count（只报未读数）/ clear。每条含 kind / at / text / data。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', description: 'take（默认，取走并清空）/ peek（读但不消费）/ count / clear' },
+        limit: { type: 'integer', description: '最多取几条（默认 50，上限 200）' },
+      },
+    },
+    execute: async (args) => {
+      const action = String(args.action || 'take').toLowerCase()
+      if (!inboxStore) return { ok: false, error: 'inbox-unavailable', hint: '收件箱初始化失败（见插件启动日志）' }
+      if (action === 'count') return { ok: true, unread: inboxStore.unread() }
+      if (action === 'clear') { inboxStore.clear(); return { ok: true, cleared: true, unread: 0 } }
+      if (action === 'peek') {
+        const r = inboxStore.peek({ limit: clampInt(args.limit, 20, 1, 200) })
+        return { ok: true, action: 'peek', unread: r.unread, count: r.items.length, items: r.items }
+      }
+      const r = inboxStore.take({ limit: clampInt(args.limit, 50, 1, 200) })
+      return {
+        ok: true, action: 'take',
+        count: r.items.length, unread: r.unread, droppedExpired: r.droppedExpired,
+        items: r.items,
+        hint: r.items.length ? '已取走并清空这些条目；需要再看一遍用 action:"peek" 之前先别 take' : '收件箱是空的',
+      }
+    },
+  })
+
+  register({
     name: 'saperm_health',
     description: '投产自检：helper 在线/模型文件/角色注册表/当前观察模式/急停状态/运行方案（local | vision | hybrid）。L0 观察',
     parameters: empty,
@@ -4160,7 +4217,10 @@ export function apply(ctx) {
       // 以 helper 为准校正浮窗状态（用户可能双击关掉了窗，JS 这边布尔值会漂）
       try { const ov = await helperCall('overlay_status'); if (ov && typeof ov.open === 'boolean') state.overlayOpen = ov.open } catch {}
       const prof = await getProfile(false).catch(() => null)
-      return { ollama: ollamaRuntimeInfo(), 
+      return { ollama: ollamaRuntimeInfo(),
+        // 收件箱未读数：插件在你不在场时攒下的消息（视觉变化/观察完成/答题失败…）
+        // 一条 health 就能看出"有没有事等我处理"，不必额外轮询
+        inboxUnread: (() => { try { return inboxStore ? inboxStore.unread() : 0 } catch { return 0 } })(), 
         scheme: prof ? {
           recommended: prof.recommended,
           localOk: !!(prof.modes && prof.modes.local && prof.modes.local.ok),
