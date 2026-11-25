@@ -41,3 +41,15 @@ out/cookie-jars/
 out/ollama-*.log
 # 状态面板的运行时数据（快照/事件流）
 out/status/
+# 驱动 SDK 载荷（体积大，按需从 HIDMaestro release 下载；见 driver/README.md）
+driver/hidmaestro/*.zip
+driver/hidmaestro/Microsoft.Windows.SDK.NET.dll
+driver/hidmaestro/HIDMaestroTest/
+driver/hidmaestro/HIDMaestroProfileCheck/
+driver/hidmaestro/HIDMaestroProfileExtractor/
+driver/hidmaestro/HIDMaestroUninstall/
+driver/wdksetup.exe
+driver/samples-src/*.tgz
+driver/samples-src/Windows-driver-samples-main/
+driver/hidmaestro/HIDMaestro.Core.dll
+driver/hidmaestro/WinRT.Runtime.dll

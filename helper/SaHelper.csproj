@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
+    <!-- .NET 10：HIDMaestro.Core（虚拟 HID 键鼠）要求 64 位 .NET 10 进程 -->
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PlatformTarget>x64</PlatformTarget>
@@ -9,11 +10,21 @@
     <RootNamespace>SaHelper</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
     <UseWindowsForms>true</UseWindowsForms>
+    <!-- HIDMaestro 走 WinRT/LibraryImport，AOT 分析器在 Release 下会报一堆无关警告 -->
+    <NoWarn>$(NoWarn);CA1416;IL2026;IL3050</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="FlaUI.UIA3" Version="5.0.0" />
-    <!-- 浮窗 say：Windows 自带语音合成（SAPI），.NET 9 走官方包，零外部依赖 -->
-    <PackageReference Include="System.Speech" Version="9.0.0" />
+    <PackageReference Include="System.Speech" Version="10.0.0" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 虚拟 HID 驱动 SDK（本机 driver\hidmaestro 下，随仓库带上，不依赖外部下载）
+         注意：不要引用包里那份 Microsoft.Windows.SDK.NET.dll —— 它是用更高版本的
+         Windows SDK 编的，会和 .NET SDK 自带的冲突（NETSDK1148）。WinRT 那一层交给 SDK 自动提供。 -->
+    <Reference Include="HIDMaestro.Core">
+      <HintPath>$(MSBuildThisFileDirectory)..\driver\hidmaestro\HIDMaestro.Core.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
 </Project>
