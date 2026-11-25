@@ -10,21 +10,33 @@
  * 落在 out/status/focus.json（与状态面板同目录，面板直接读）。
  * 只写文件、不开端口、不抢前台。
  */
-import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 export function createFocusStore({ dir, maxHistory = 40 } = {}) {
   const file = join(dir, 'focus.json');
   const mem = { current: null, history: [], updatedAt: null };
+  let cacheMtime = 0;
 
-  try {
-    if (existsSync(file)) {
+  /**
+   * 文件变了就重读。
+   * 为什么必须有：焦点是**跨进程共享**的（人拖框在插件进程、面板/脚本另开一个实例也能改），
+   * 只读一次的话另一边永远看不到（实测：把 ts 改老 61s，fromUserFresh 仍返回新鲜）。
+   */
+  function reloadIfChanged() {
+    try {
+      if (!existsSync(file)) { mem.current = null; mem.history = []; cacheMtime = 0; return; }
+      const st = statSync(file);
+      if (st.mtimeMs === cacheMtime) return;
       const j = JSON.parse(readFileSync(file, 'utf8'));
       mem.current = j.current || null;
       mem.history = Array.isArray(j.history) ? j.history.slice(0, maxHistory) : [];
       mem.updatedAt = j.updatedAt || null;
-    }
-  } catch { }
+      cacheMtime = st.mtimeMs;
+    } catch { }
+  }
+
+  reloadIfChanged();
 
   let lastOverlay = { sig: null, at: 0 };
 
@@ -32,6 +44,8 @@ export function createFocusStore({ dir, maxHistory = 40 } = {}) {
     try {
       mkdirSync(dir, { recursive: true });
       writeFileSync(file, JSON.stringify(mem), 'utf8');
+      // 记下自己的 mtime：避免刚写完下一次读又重读一遍（也避免自写自读的抖动）
+      try { cacheMtime = statSync(file).mtimeMs; } catch { }
     } catch { }
   }
 
@@ -65,8 +79,8 @@ export function createFocusStore({ dir, maxHistory = 40 } = {}) {
     return true;
   }
 
-  function current() { return mem.current; }
-  function history(n = 20) { return mem.history.slice(0, Math.max(1, Math.min(maxHistory, n))); }
+  function current() { reloadIfChanged(); return mem.current; }
+  function history(n = 20) { reloadIfChanged(); return mem.history.slice(0, Math.max(1, Math.min(maxHistory, n))); }
   function clear() {
     mem.current = null;
     mem.history = [];
@@ -75,6 +89,7 @@ export function createFocusStore({ dir, maxHistory = 40 } = {}) {
   }
   /** 是否有人在"刚才"指定过焦点（默认 30s 内算新鲜） */
   function fromUserFresh(withinMs = 30000) {
+    reloadIfChanged();
     const c = mem.current;
     if (!c || c.source !== 'user') return null;
     return (Date.now() - c.ts) <= withinMs ? c : null;

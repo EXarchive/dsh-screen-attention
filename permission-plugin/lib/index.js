@@ -26,7 +26,7 @@ const HELPER_EXE =
   process.env.SA_HELPER_EXE ||
   join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net9.0-windows10.0.19041.0', 'SaHelper.exe')
 
-const L2_TOOLS = ['saperm_press', 'saperm_click', 'saperm_scroll', 'saperm_type', 'saperm_hotkey', 'saperm_clipboard', 'saperm_focus', 'saperm_excel', 'saperm_fill']
+const L2_TOOLS = ['saperm_press', 'saperm_click', 'saperm_scroll', 'saperm_type', 'saperm_hotkey', 'saperm_clipboard', 'saperm_activate', 'saperm_excel', 'saperm_fill', 'saperm_act', 'saperm_say', 'saperm_overlay', 'saperm_topmost']
 const L3_TOOLS = ['saperm_drag', 'saperm_doubleclick']
 const INPUT_TOOLS = [...L2_TOOLS, ...L3_TOOLS]
 
@@ -1513,14 +1513,51 @@ export function apply(ctx) {
    * 全屏抓一块 4K 屏幕时，真正关心的窗口可能只占三分之一，
    * 实测同一段视频：全屏变化分 6，只抓窗口 81 —— 差 13 倍。
    */
+  /**
+   * 给"没指定坐标"的观察工具补上焦点区域。
+   * 为什么需要：`resolveObserveRect` 只被 5 个工具用了，glance/see/vlm/vision/look 都是
+   * 直接全屏截图 —— 焦点流对它们等于不存在（实测：人拖框后 glance 照样全屏）。
+   * 这个函数只做一件事：调用方没给坐标/没给 hwnd 时，把焦点（人或 AI 上次看的）补上。
+   */
+  async function focusRectFor(args) {
+    if (args && args.hwnd) return null;
+    if (args && args.x != null && args.y != null && args.w != null && args.h != null) return null;
+    try { return (await resolveObserveRect({})) || null; } catch { return null; }
+  }
+
+  /** 把"抓哪"统一成 { opts, from }：焦点 > 显式坐标 > 全屏。所有观察入口都用它。 */
+  async function shotOptsFor(args, extra = {}) {
+    const fr = await focusRectFor(args)
+    if (fr) return { opts: { x: fr.x, y: fr.y, w: fr.w, h: fr.h, ...extra }, from: fr.from }
+    if (args && args.x != null && args.y != null && args.w != null && args.h != null) {
+      return { opts: { x: args.x, y: args.y, w: args.w, h: args.h, ...extra }, from: 'explicit' }
+    }
+    return { opts: { ...extra }, from: 'fullscreen' }
+  }
+
   async function resolveObserveRect(args) {
     if (args && args.x != null && args.y != null && args.w != null && args.h != null) {
       return { x: args.x, y: args.y, w: args.w, h: args.h, from: 'explicit' }
     }
+    // ① 人刚指定的焦点（60s 内）—— 用户拖框就是在说"看这里"，比任何锁定都更具体
+    try {
+      const uf = focusStore ? focusStore.fromUserFresh(60000) : null
+      if (uf && uf.rect && uf.rect.w > 40 && uf.rect.h > 40) {
+        return { x: uf.rect.x, y: uf.rect.y, w: uf.rect.w, h: uf.rect.h, from: 'focus:user', label: uf.label || null }
+      }
+    } catch { }
     const tr = await targetRect()
     if (tr) return { ...tr, from: 'target' }
     const rg = readRegion()
     if (rg) return { x: rg.x, y: rg.y, w: rg.w, h: rg.h, from: 'region' }
+    // ② AI 自己上次看的地方（30s 内）—— 注意力账本：同一块别反复全屏重扫（省 token）
+    try {
+      const af = focusStore ? focusStore.current() : null
+      const fresh = af && af.source === 'ai' && (Date.now() - (af.ts || 0)) < 30000
+      if (fresh && af.rect && af.rect.w > 40 && af.rect.h > 40) {
+        return { x: af.rect.x, y: af.rect.y, w: af.rect.w, h: af.rect.h, from: 'focus:ai', label: af.label || null }
+      }
+    } catch { }
     return null
   }
 
@@ -2083,10 +2120,11 @@ export function apply(ctx) {
     },
     execute: async (args) => {
       const wantW = snapWidth(qualityWidth(args.quality) || args.maxW || 1260)
-      const shot = await helperCall('screenshot', { maxW: wantW })
+      const sg = await shotOptsFor(args, { maxW: wantW })
+      const shot = await helperCall('screenshot', sg.opts)
       const path = saveShot(shot.jpegB64, 'glance')
       const iw = shot.bw || shot.w, ih = shot.bh || shot.h
-      return { path, rect: shot.rect || null, imageW: iw, imageH: ih, tokens: imageTokens(iw, ih), note: '全屏' }
+      return { path, rect: shot.rect || null, from: sg.from, imageW: iw, imageH: ih, tokens: imageTokens(iw, ih), note: sg.from === 'fullscreen' ? '全屏' : ('焦点区域 · ' + sg.from) }
     },
   })
   // ============ 注意力可视化小窗（L1 观察类，免审） ============
@@ -2306,7 +2344,9 @@ export function apply(ctx) {
           }
           if (t - task.lastShot >= task.shotEvery) {
             task.lastShot = t
-            const shot = await helperCall('screenshot', { maxW: 900 })
+            // 观察任务也服从焦点：人指定了区域就只盯那块（否则全屏，噪声大也费 token）
+        const sgTask = await shotOptsFor(task.focusArgs || {}, { maxW: 900 })
+        const shot = await helperCall('screenshot', sgTask.opts)
             if (shot && shot.jpegB64) {
               const path = saveShot(shot.jpegB64, 'task')
               task.shots = task.shots || []
@@ -2622,8 +2662,8 @@ export function apply(ctx) {
   })
 
   register({
-    name: 'saperm_focus',
-    description: '激活（置前）窗口（L2，会话级授权）。按 hwnd 或 title 子串定位；用于 Excel/资源管理器等跨窗口录入',
+    name: 'saperm_activate',
+    description: '激活（置前）窗口（L2，会话级授权）。按 hwnd 或 title 子串定位；用于 Excel/资源管理器等跨窗口录入。【原 saperm_focus，改名是为了把「焦点」这个词留给 AI 注意力区域】',
     parameters: {
       type: 'object',
       properties: {
@@ -2637,6 +2677,50 @@ export function apply(ctx) {
       else if (args.title) a.title = args.title
       const r = await helperCall('focus', a)
       return { done: !!(r && r.done), hwnd: r && r.hwnd, helper: true }
+    },
+  })
+
+  register({
+    name: 'saperm_focus',
+    description: 'AI 注意力账本（焦点流，人和 AI 共享）。记录"此刻在看哪里"，观察类工具（glance/view/see/sheet/scan…）**不带坐标时会自动用它**：① 人拖框指定后（saperm_region pick），AI 下一次观察就自动看那块；② AI 自己上次看过的地方（30s 内）会被复用，避免反复全屏重扫、省 token。action: get（当前焦点）/ history（最近 N 条，含谁指的）/ set（显式设置）/ clear。只读写本地焦点文件，不点鼠标、不抢前台。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', description: 'get（默认）/ history / set / clear' },
+        x: { type: 'integer', description: 'set 用：区域左上 x' },
+        y: { type: 'integer' },
+        w: { type: 'integer' },
+        h: { type: 'integer' },
+        label: { type: 'string', description: 'set 用：这块区域是什么（会显示在浮窗/面板）' },
+        source: { type: 'string', description: 'set 用：ai（默认）| user —— user 表示"人指定的"，优先级最高' },
+        limit: { type: 'integer', description: 'history 用：最多几条（默认 20）' },
+      },
+    },
+    execute: async (args) => {
+      const action = String(args.action || 'get').toLowerCase()
+      if (!focusStore) return { ok: false, error: 'focus-unavailable' }
+      if (action === 'clear') { focusStore.clear(); return { ok: true, cleared: true, current: null } }
+      if (action === 'history') {
+        const items = focusStore.history(clampInt(args.limit, 20, 1, 40))
+        return { ok: true, action: 'history', count: items.length, items }
+      }
+      if (action === 'set') {
+        if (!(args.w > 0 && args.h > 0)) return { ok: false, error: 'need-region', hint: 'set 需要 x/y/w/h（或用 saperm_region 让人拖框）' }
+        const rect = { x: clampInt(args.x, 0, -100000, 100000), y: clampInt(args.y, 0, -100000, 100000), w: clampInt(args.w, 0, 1, 20000), h: clampInt(args.h, 0, 1, 20000) }
+        const src = String(args.source || 'ai').toLowerCase() === 'user' ? 'user' : 'ai'
+        const it = focusStore.push({ source: src, kind: 'rect', rect, label: args.label || null })
+        // 只有人指定时才顺手画到浮窗（AI 自己看的由 view/see 决定要不要标）
+        if (src === 'user') { try { await helperCall('overlay_set', { region: rect, note: args.label || '用户指定' }) } catch { } }
+        return { ok: true, action: 'set', current: it }
+      }
+      const cur = focusStore.current()
+      const uf = focusStore.fromUserFresh(60000)
+      return {
+        ok: true, action: 'get',
+        current: cur,
+        freshFromUser: !!uf,
+        autoUsedByObservers: uf ? 'focus:user（60s 内有效，观察类工具会优先用它）' : (cur && cur.source === 'ai' ? 'focus:ai（30s 内有效，会被复用以免全屏重扫）' : '无（观察类工具会走 target/region/全屏）'),
+      }
     },
   })
 
@@ -3678,9 +3762,8 @@ export function apply(ctx) {
         const r = await helperCall('window_capture', { hwnd: args.hwnd, maxW: VLM_SAFE_W })
         if (r && r.jpegB64) { buf = r.jpegB64; ww = r.w; hh = r.h }
       } else {
-        const g = await helperCall('screenshot', args.x != null
-          ? { x: args.x, y: args.y, w: args.w, h: args.h, maxW: VLM_SAFE_W }
-          : { maxW: VLM_SAFE_W })
+        const sgV = await shotOptsFor(args, { maxW: VLM_SAFE_W })
+        const g = await helperCall('screenshot', sgV.opts)
         if (g && g.jpegB64) { buf = g.jpegB64; ww = g.w; hh = g.h }
       }
       if (!buf) throw new Error('取图失败（窗口无效或截图失败）')
@@ -3878,9 +3961,8 @@ export function apply(ctx) {
         const r = await helperCall('window_capture', { hwnd: args.hwnd, maxW: VLM_SAFE_W })
         if (r && r.jpegB64) { b64 = r.jpegB64; ww = r.w; hh = r.h }
       } else {
-        const g = await helperCall('screenshot', args.x != null
-          ? { x: args.x, y: args.y, w: args.w, h: args.h, maxW: VLM_SAFE_W }
-          : { maxW: VLM_SAFE_W })
+        const sgV = await shotOptsFor(args, { maxW: VLM_SAFE_W })
+        const g = await helperCall('screenshot', sgV.opts)
         if (g && g.jpegB64) { b64 = g.jpegB64; ww = g.w; hh = g.h }
       }
       if (!b64) throw new Error('取图失败（窗口无效或截图失败）')
