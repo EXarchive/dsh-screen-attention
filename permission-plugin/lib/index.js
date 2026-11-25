@@ -13,6 +13,7 @@ import { chromiumProfiles, scanProfile, readCookies, toCdpCookies, jarDir, saveJ
 import { apply as applyExam } from './exam/tools.js'
 import { setHelperBridge as setExamHelperBridge } from './exam/core/input/helper.mjs'
 import { createBus } from './status-bus.mjs'
+import { createFocusStore } from './focus.mjs'
 
 export const name = 'dsh-screen-attention-perm'
 export const inject = ['tools', 'agents']
@@ -57,6 +58,8 @@ const LOGS_DIR = join(PACKAGE_ROOT, '..', 'out', 'logs')
 const STATUS_DIR = join(PACKAGE_ROOT, '..', 'out', 'status')
 // 事件总线：apply() 里创建，模块级持有（helperCall 也要记账）
 let bus = null
+// 焦点流：AI 看/点哪里 → 浮窗与面板；人拖框 → AI 可读
+let focusStore = null
 // 后台网页渲染用的隔离 profile：绝不挂到用户真实 Edge/Chrome profile 上（铁律 2026-11-15）
 const WEB_ISO_DIR = join(PACKAGE_ROOT, '..', 'out', 'web-iso')
 // browser.mjs 读这个变量决定 user-data-dir；用插件目录而不是 TEMP，重启后登录态还在
@@ -477,6 +480,7 @@ export function dispose() {
 export function apply(ctx) {
   // 状态面板的事件总线（面板服务是独立进程，读 out/status/state.json）
   if (!bus) { try { bus = createBus({ dir: STATUS_DIR }) } catch { } }
+  if (!focusStore) { try { focusStore = createFocusStore({ dir: STATUS_DIR }) } catch { } }
   const state = {
     l2: new Map(),
   l3: new Map(),
@@ -652,12 +656,13 @@ export function apply(ctx) {
   }
 
   // 变化摘要 → 注入当前发起方 agent（inject 不唤醒：对话不中断；steer 唤醒：空闲同步开轮次）
-  async function injectToSession(body, jpegB64) {
+  async function injectToSession(body, jpegB64, agentIdOverride = null) {
     try {
       // 优先定向到发起观察任务的 agent（会话），避免依赖 currentInitiator（观察场景可能取空）
       let initiator = undefined
-      if (state.taskAgentId && ctx.agents && typeof ctx.agents.get === 'function') {
-        try { initiator = ctx.agents.get(state.taskAgentId) } catch {}
+      const wantId = agentIdOverride || state.taskAgentId
+      if (wantId && ctx.agents && typeof ctx.agents.get === 'function') {
+        try { initiator = ctx.agents.get(wantId) } catch {}
       }
       if (!initiator) {
         initiator = ctx.agents && ctx.agents.currentInitiator ? ctx.agents.currentInitiator() : undefined
@@ -709,6 +714,88 @@ export function apply(ctx) {
       console.log('[sa-perm] 注入失败: ' + ((e && e.message) || e))
     }
   }
+  // ===== 持续视觉流（saperm_vision_stream）=====
+  // 为什么要一个自己的循环：模型每要一张图就要一个回合，几十秒的观察就是几十个回合。
+  // 这里把"采集→挑变化帧→拼图→注入"放进插件内部定时器，模型只在收到注入时被唤醒，
+  // 且静止画面直接跳过 —— 这样才可能"持续看着"而不烧穿上下文。
+  let visionStream = null
+  let lastVisionStats = null   // 停止后仍能看到"刚才跑了多少"（否则 status 全 0，等于查不到）
+
+  const visionSnapshot = (vs) => vs ? ({
+    seq: vs.seq, polls: vs.polls, injections: vs.injections, skippedStatic: vs.skippedStatic,
+    tokensThisMin: vs.tokensThisMin, tokensTotal: vs.tokensTotal, budgetTokensPerMin: vs.budgetTokensPerMin,
+    degraded: vs.degraded, maxW: vs.maxW, lastError: vs.lastError || null,
+    startedAt: vs.startedAt || null, stoppedAt: vs.stoppedAt || null,
+  }) : null
+
+  async function runVisionLoop() {
+    const vs = visionStream
+    if (!vs) return
+    const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms))
+    while (visionStream === vs && !vs.stopped) {
+      await sleepMs(vs.intervalMs)
+      if (visionStream !== vs || vs.stopped) break
+      // 到期检查必须放在每轮开头：静止帧会 continue，放在注入之后检查就永远等不到超时（实测踩过）
+      if (vs.deadline && Date.now() > vs.deadline) { vs.stopped = true; break }
+      try {
+        const now = Date.now()
+        if (now - vs.windowStart > 60000) { vs.windowStart = now; vs.tokensThisMin = 0 }
+
+        const req = { frames: vs.frames, intervalMs: 120, gap: 2, maxW: vs.maxW, select: vs.onlyChanges }
+        if (vs.region) Object.assign(req, { x: vs.region.x, y: vs.region.y, w: vs.region.w, h: vs.region.h })
+        const r = await helperCall('sheet', req, 30000)
+        vs.polls++
+        if (!r || r.ok === false) { vs.lastError = (r && r.error) || 'sheet-failed'; continue }
+
+        const isStatic = !!r.isStatic
+        if (isStatic && vs.onlyChanges) { vs.skippedStatic++; continue }
+
+        const tokens = imageTokens(r.canvasW, r.canvasH)
+        let textOnly = false
+        if (vs.tokensThisMin + tokens > vs.budgetTokensPerMin) {
+          textOnly = true
+          vs.degraded++
+          // 降级：把图缩小一半（下一次起生效），保证"还能看"但更省
+          vs.maxW = snapWidth(Math.max(420, Math.round(vs.maxW / 2)))
+        }
+
+        vs.seq++
+        const t = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+        const head = `[视觉流 #${vs.seq}] ${t} · ${r.frames} 帧（选中 ${r.selected != null ? r.selected : r.frames}）· ${isStatic ? '静止' : '有变化'}`
+          + (vs.region ? ` · 区域 ${vs.region.w}×${vs.region.h}` : '')
+        const meta = `网格 ${r.rows}×${r.cols}（行×列，按时间序从左到右、从上到下），图 ${r.canvasW}×${r.canvasH} ≈ ${tokens} token`
+
+        if (textOnly) {
+          await injectToSession(head + '\n' + meta + '\n本分钟图片预算已用尽：需要看清就调 saperm_view / saperm_sheet 单独取一张。', null, state.visionAgentId)
+        } else {
+          const path = saveShot(r.jpegB64, 'vstream')
+          vs.tokensThisMin += tokens
+          vs.tokensTotal += tokens
+          await injectToSession(head + '\n' + meta + '\n落盘: ' + path, r.jpegB64, state.visionAgentId)
+        }
+        vs.injections++
+        if (bus) { try { bus.setGuard({ visionStream: { running: true, seq: vs.seq, tokensThisMin: vs.tokensThisMin, budget: vs.budgetTokensPerMin, degraded: vs.degraded } }) } catch {} }
+
+        if (vs.maxInjections > 0 && vs.injections >= vs.maxInjections) { vs.stopped = true; break }
+        if (vs.deadline && Date.now() > vs.deadline) { vs.stopped = true; break }
+      } catch (e) {
+        vs.lastError = String((e && e.message) || e)
+      }
+    }
+    if (visionStream === vs) {
+      vs.stoppedAt = Date.now()
+      lastVisionStats = visionSnapshot(vs)
+      try {
+        await injectToSession(
+          `[视觉流结束] 轮询 ${vs.polls} 次，注入 ${vs.injections} 次（跳过静止 ${vs.skippedStatic}），图片 token 累计 ${vs.tokensTotal}，降级 ${vs.degraded} 次`,
+          null, state.visionAgentId,
+        )
+      } catch {}
+      if (bus) { try { bus.setGuard({ visionStream: { running: false, seq: vs.seq, tokensThisMin: vs.tokensThisMin, budget: vs.budgetTokensPerMin } }) } catch {} }
+      visionStream = null
+    }
+  }
+
   // ===== 变化事件注入（方向3）：1s 轮询 helper status → kinds 过滤 + minInjectMs 节流 → injectToSession =====
   // 目标：把"内容变化/角色出现消失"事件按节流注入会话（≤200 字/条），供 AI 实时感知，不刷屏。
   const INJECT_MAX = 200
@@ -1280,10 +1367,15 @@ export function apply(ctx) {
       const rect = shot.rect || null
       state.overlayOpen = true
       refreshAutoCleanup()
-      if (rect && args.mark === true) {
-        // 默认不再自动在浮窗上画"AI 视角"红框：红框只在浮窗里可见，对 AI 判断没有信息增益，
-        // 反而每次截图都闪一下。要人工核对视角时显式传 mark:true。
-        try { await helperCall('overlay_set', { region: rect, note: args.note || 'AI 视角' }) } catch {}
+      if (rect) {
+        // 焦点流：记下"AI 正在看这块"。同一焦点 600ms 内只画一次（避免连续截图时红框乱闪），
+        // mark:true 表示人工核对，强制重画一次。
+        const f = focusStore ? focusStore.push({ source: 'ai', kind: 'rect', rect, label: args.note || 'AI 视角' }) : null
+        const forceMark = args.mark === true
+        const should = forceMark || (focusStore ? focusStore.shouldPushOverlay(f) : true)
+        if (should) {
+          try { await helperCall('overlay_set', { region: rect, note: args.note || 'AI 视角' }) } catch {}
+        }
       }
       const iw = shot.bw || shot.w, ih = shot.bh || shot.h
       return { path, rect, imageW: iw, imageH: ih, tokens: imageTokens(iw, ih), note: args.note || '' }
@@ -1716,6 +1808,13 @@ export function apply(ctx) {
       if (!r || !r.ok) return { picked: false, cancelled: true, hint: '用户取消或超时（按 Esc 也是取消）' }
       const region = { x: r.x, y: r.y, w: r.w, h: r.h }
       try { writeFileSync(REGION_FILE, JSON.stringify({ ...region, at: Date.now() }), 'utf8') } catch {}
+      // 焦点流：这条是**人**指定的焦点，AI 之后 saperm_focus({action:'get'}) 能读到（source:'user'）
+      if (focusStore) {
+        try {
+          focusStore.push({ source: 'user', kind: 'rect', rect: region, label: '用户框选' })
+          await helperCall('overlay_set', { region, note: '用户指定' })
+        } catch {}
+      }
       const ar = region.w / Math.max(1, region.h)
       return {
         picked: true,
@@ -1761,6 +1860,85 @@ export function apply(ctx) {
         CAL_CACHE.result = { ...r, from: rg ? rg.from : 'screen' }
       }
       return { ...r, from: rg ? rg.from : 'screen', cached: false }
+    },
+  })
+
+  register({
+    name: 'saperm_vision_stream',
+    description: '持续视觉流：插件内部循环（不占模型回合）按画面变化挑帧 → 拼成一张网格图 → 连同时间戳/网格说明注入会话，模型就能"持续看着"画面。静止画面直接跳过（不花 token），有变化才发图；带每分钟图片 token 预算，超预算自动缩图降级并改发文本。action: start / stop / status。只读采集，不抢前台。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', description: 'start / stop / status（默认 status）' },
+        intervalMs: { type: 'integer', description: '轮询间隔毫秒（默认 3000，最小 800）——不是每帧都发，是有变化才发' },
+        frames: { type: 'integer', description: '每次拼多少帧（默认 4，范围 1~12）' },
+        quality: { type: 'string', description: 'low=798（默认，约 242 token）/ standard=1050 / high=1260（约 590 token）' },
+        budgetTokensPerMin: { type: 'integer', description: '每分钟图片 token 预算（默认 6000）；超了就只发文本并缩图' },
+        maxInjections: { type: 'integer', description: '注入 N 次后自动停（默认 0=不限）' },
+        seconds: { type: 'integer', description: '持续秒数后自动停（默认 0=不限，建议给个上限）' },
+        onlyChanges: { type: 'boolean', description: 'true（默认）=静止画面不注入；false=每轮都发（很费 token）' },
+        x: { type: 'integer', description: '只看这块区域（可选）' },
+        y: { type: 'integer' },
+        w: { type: 'integer' },
+        h: { type: 'integer' },
+      },
+    },
+    execute: async (args) => {
+      const action = String(args.action || 'status').toLowerCase()
+      const statsOf = (vs) => {
+        const live = vs ? visionSnapshot(vs) : null
+        const s = live || lastVisionStats
+        if (!s) {
+          return { running: false, fromLastRun: false, seq: 0, polls: 0, injections: 0, skippedStatic: 0, tokensThisMin: 0, tokensTotal: 0, budgetTokensPerMin: 0, degraded: 0, maxW: 0, lastError: null, uptimeMs: 0, note: '从未启动过' }
+        }
+        return {
+          running: !!vs && !vs.stopped,
+          fromLastRun: !vs,
+          seq: s.seq, polls: s.polls, injections: s.injections, skippedStatic: s.skippedStatic,
+          tokensThisMin: s.tokensThisMin, tokensTotal: s.tokensTotal, budgetTokensPerMin: s.budgetTokensPerMin,
+          degraded: s.degraded, maxW: s.maxW, lastError: s.lastError || null,
+          uptimeMs: vs && s.startedAt ? Date.now() - s.startedAt : (s.startedAt && s.stoppedAt ? s.stoppedAt - s.startedAt : 0),
+        }
+      }
+      if (action === 'status') {
+        const s = statsOf(visionStream)
+        return { ...s, hint: visionStream ? 'stop 可停；注入已出现在会话里' : '没在跑：start 开始' }
+      }
+      if (action === 'stop') {
+        if (!visionStream) return { ok: true, running: false, note: '没在跑', last: lastVisionStats ? statsOf(null) : null }
+        const s = statsOf(visionStream)
+        visionStream.stopped = true
+        visionStream.stoppedAt = Date.now()
+        lastVisionStats = visionSnapshot(visionStream)
+        return { ok: true, stopped: true, ...s }
+      }
+      if (visionStream && !visionStream.stopped) return { ok: true, already: true, ...statsOf(visionStream) }
+
+      // 记下发起方（注入要定向到这个会话）
+      if (ctx.agents && typeof ctx.agents.currentInitiator === 'function') {
+        try { const a = ctx.agents.currentInitiator(); if (a && a.id) state.visionAgentId = a.id } catch {}
+      }
+      const region = (args.w > 0 && args.h > 0) ? { x: clampInt(args.x, 0, -100000, 100000), y: clampInt(args.y, 0, -100000, 100000), w: clampInt(args.w, 0, 1, 20000), h: clampInt(args.h, 0, 1, 20000) } : null
+      const vs = {
+        seq: 0, polls: 0, injections: 0, skippedStatic: 0, degraded: 0,
+        tokensThisMin: 0, tokensTotal: 0, windowStart: Date.now(),
+        startedAt: Date.now(), stopped: false, lastError: null,
+        intervalMs: clampInt(args.intervalMs, 3000, 800, 60000),
+        frames: clampInt(args.frames, 4, 1, 12),
+        maxW: snapWidth(qualityWidth(args.quality) || 798),
+        budgetTokensPerMin: clampInt(args.budgetTokensPerMin, 6000, 500, 60000),
+        maxInjections: clampInt(args.maxInjections, 0, 0, 1000),
+        onlyChanges: args.onlyChanges !== false,
+        deadline: clampInt(args.seconds, 0, 0, 7200) > 0 ? Date.now() + clampInt(args.seconds, 0, 0, 7200) * 1000 : 0,
+        region,
+      }
+      visionStream = vs
+      runVisionLoop().catch(() => { })
+      return {
+        ok: true, started: true,
+        config: { intervalMs: vs.intervalMs, frames: vs.frames, maxW: vs.maxW, budgetTokensPerMin: vs.budgetTokensPerMin, onlyChanges: vs.onlyChanges, region, autoStopAt: vs.deadline ? new Date(vs.deadline).toLocaleTimeString('zh-CN', { hour12: false }) : null },
+        hint: '每一轮若有变化，会话里会收到一条带网格图的注入；静止自动跳过。随时 saperm_vision_stream({action:"stop"})',
+      }
     },
   })
 
@@ -2165,6 +2343,14 @@ export function apply(ctx) {
         stages.region = rect
       } catch (e) {
         return { found: 0, keyword: kw, error: ((e && e.message) || String(e)).slice(0, 120), elapsedMs: Date.now() - t0 }
+      }
+      // 焦点流：定位到第一个命中就把它作为"AI 正在看的地方"（人能在浮窗/面板看到）
+      if (focusStore && results.length && results[0].rect) {
+        try {
+          const it = results[0]
+          const f = focusStore.push({ source: 'ai', kind: 'rect', rect: it.rect, label: '定位:' + kw })
+          if (focusStore.shouldPushOverlay(f)) await helperCall('overlay_set', { region: it.rect, note: '定位:' + kw })
+        } catch {}
       }
       return { found: results.length, keyword: kw, items: results, elapsedMs: Date.now() - t0, budgetMs, stages }
     },
