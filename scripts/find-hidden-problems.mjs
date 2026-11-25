@@ -53,49 +53,57 @@ const note = (id, sev, title, detail, fix) => problems.push({ id, sev, title, de
 
 // ── H2 配置默认值重复定义 ────────────────────────────────────────────
 {
-  const files = walk(LIB).filter((f) => /\bDEFAULT_CONTROLS\b/.test(read(f)));
-  const drift = [];
+  // 只认"定义"（const DEFAULT_CONTROLS = {），import 复用不算重复定义
+  const files = walk(LIB).filter((f) => /const\s+DEFAULT_CONTROLS\s*=\s*\{/.test(read(f)));
+  const importers = walk(LIB).filter((f) => /import\s*\{[^}]*DEFAULT_CONTROLS/.test(read(f)));
   if (files.length > 1) {
-    const keysOf = (t) => {
-      const seg = t.slice(t.indexOf('DEFAULT_CONTROLS'));
-      return [...seg.matchAll(/^\s{2}([a-zA-Z]+):/gm)].map((m) => m[1]);
-    };
     const flat = (t) => {
-      const seg = t.slice(t.indexOf('DEFAULT_CONTROLS'), t.indexOf('};', t.indexOf('DEFAULT_CONTROLS')));
+      const i = t.indexOf('const DEFAULT_CONTROLS');
+      const seg = t.slice(i, t.indexOf('};', i));
       return [...seg.matchAll(/^\s*(?:{ )?([a-zA-Z.]+):/gm)].map((m) => m[1]).sort().join(',');
     };
     const shapes = new Set(files.map((f) => flat(read(f))));
-    if (shapes.size > 1) drift.push([...shapes]);
-    note('H2', drift.length ? 'high' : 'warn', '配置默认值重复定义',
-      `DEFAULT_CONTROLS 出现在 ${files.length} 个文件：${files.map((f) => f.split('\\').slice(-1)[0]).join(', ')}${drift.length ? '｜字段已不一致' : '｜字段一致（但仍是两份，随时会漂）'}`,
-      '面板应通过 import 复用 control.mjs 的默认值，不要各写一份');
+    note('H2', shapes.size > 1 ? 'high' : 'warn', '配置默认值重复定义',
+      `${files.length} 个文件各自定义：${files.map((f) => f.split('\\').slice(-1)[0]).join(', ')}${shapes.size > 1 ? '｜字段已不一致' : '｜字段一致但仍会漂'}`,
+      '只保留 control.mjs 一份，其它文件 import');
   } else {
-    note('H2', 'ok', '配置默认值重复定义', `只出现在 ${files.length} 个文件`);
+    note('H2', 'ok', '配置默认值重复定义',
+      `只有 ${files.length} 处定义${importers.length ? `，另外 ${importers.length} 处是 import 复用（正确）` : ''}`);
   }
 }
 
-// ── H3 审批门名单 vs 实际输入类工具 ─────────────────────────────────
+// ── H3 审批门名单与实际工具一致性 ───────────────────────────────────
 {
   const l2 = (idx.match(/const L2_TOOLS = \[([^\]]+)\]/) || [])[1] || '';
   const l3 = (idx.match(/const L3_TOOLS = \[([^\]]+)\]/) || [])[1] || '';
   const list = (s) => [...s.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
   const gated = new Set([...list(l2), ...list(l3)]);
-  const all = [...idx.matchAll(/name: '([a-z_]+)'/g)].map((m) => m[1]).filter((n) => n.startsWith('saperm_'));
-  // 输入类：描述或实现里出现注入动词
-  const injective = all.filter((n) => /click|type|press|drag|scroll|hotkey|clipboard|move|focus|fill|excel|topmost|say|overlay/.test(n));
-  const ungated = injective.filter((n) => !gated.has(n));
-  note('H3', ungated.length ? 'warn' : 'ok', '审批门名单可能漏项',
-    ungated.length ? `输入类工具里未进 L2/L3：${ungated.join(', ')}` : '所有输入类工具都在名单内',
-    '确认这些是否真的不需要审批；若需要，加进 L2_TOOLS/L3_TOOLS');
+  const registered = new Set([...idx.matchAll(/name: '([a-z_]+)'/g)].map((m) => m[1]));
+
+  // ① 名单里写了但工具根本不存在（改名/删工具后最常见的漏）
+  const ghost = [...gated].filter((n) => !registered.has(n));
+  // ② 描述里自称 L2/L3，却没进名单（会绕过审批）——比"按名字猜"准确得多
+  const claims = [...idx.matchAll(/name: '([a-z_]+)',\s*\n\s*description: '([^']{0,300})'/g)]
+    .filter(([, n, d]) => /\bL[23]\b/.test(d) && !gated.has(n))
+    .map(([, n]) => n);
+
+  const bad = ghost.length + claims.length;
+  note('H3', bad ? 'warn' : 'ok', '审批门名单与工具一致',
+    bad
+      ? [ghost.length ? `名单里有但工具不存在：${ghost.join(', ')}` : '', claims.length ? `描述自称 L2/L3 却免审：${claims.join(', ')}` : ''].filter(Boolean).join('｜')
+      : `名单 ${gated.size} 个全部存在；没有"自称 L2/L3 却免审"的工具`,
+    '改名后同步 L2_TOOLS/L3_TOOLS；描述里标了 L2/L3 就必须进名单');
 }
 
 // ── H4 两套净化语义 ─────────────────────────────────────────────────
 {
-  const screenSan = /if \(typeof v === 'number'\) return Number\.isFinite\(v\) \? v : 0/.test(idx);
-  const examLossless = /if \(t === 'number'\) return Number\.isFinite\(v\) \? v : null/.test(read(join(LIB, 'exam', 'tools.js')));
-  note('H4', screenSan && examLossless ? 'warn' : 'ok', '返回值净化语义不一致',
-    `screen: NaN→${screenSan ? 0 : '?'} ｜ exam: NaN→${examLossless ? 'null' : '?'}`,
-    '统一成 null（NaN 变成 0 是"造数据"；null 表示"没有值"）');
+  // 两边都必须是 null（NaN→0 是"造数据"，null 才是"没有值"）
+  const screenNull = /if \(typeof v === 'number'\) return Number\.isFinite\(v\) \? v : null/.test(idx);
+  const examNull = /if \(t === 'number'\) return Number\.isFinite\(v\) \? v : null/.test(read(join(LIB, 'exam', 'tools.js')));
+  const ok = screenNull && examNull;
+  note('H4', ok ? 'ok' : 'warn', '返回值净化语义一致',
+    `screen: NaN→${screenNull ? 'null' : '非 null'} ｜ exam: NaN→${examNull ? 'null' : '非 null'}`,
+    '两边统一成 null');
 }
 
 // ── H5 目录常量分叉 ─────────────────────────────────────────────────

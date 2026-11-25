@@ -16,6 +16,8 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from '
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
+// 复用插件侧的默认值：以前面板自己抄了一份 DEFAULT_CONTROLS，两份会漂（审计项 H2）
+import { DEFAULT_CONTROLS } from './control.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -34,18 +36,7 @@ const stateFile = join(DIR, 'state.json');
 const eventsFile = join(DIR, 'events.jsonl');
 const CONTROL_FILE = join(DIR, 'control.json');
 
-// 控制面默认值（与 lib/control.mjs 保持一致；面板加开关只改这里 + 前端 schema）
-const DEFAULT_CONTROLS = {
-  version: 1,
-  turbo: false,
-  localModel: { enabled: true, maxSpeed: false },
-  vision: { budgetTokensPerMin: 6000, intervalMs: 3000, frames: 4, quality: 'low', onlyChanges: true },
-  inject: { enabled: true, wake: false },
-  input: { uia: true, native: true },
-  overlay: { enabled: true, focusBox: true },
-  exam: { preferUia: true, bankWrite: true },
-  guard: { requireIdleMs: 1500 },
-};
+// 控制面默认值来自 control.mjs（唯一来源）
 const deepMerge = (base, patch) => {
   const out = Array.isArray(base) ? [...base] : { ...(base || {}) };
   for (const [k, v] of Object.entries(patch || {})) {

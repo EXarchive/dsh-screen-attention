@@ -88,38 +88,3 @@ export async function fastVerify({ sampler = null, rules = [], probes = [], time
     signals: [...hits.entries()].map(([name, h]) => ({ name, weight: h.weight, atMs: h.atMs, value: h.value })),
   };
 }
-
-/**
- * 把"一个旧式 verify 布尔函数"包装成 strong 单探针，保证向后兼容：
- * 老的 adapter 不改也能吃到 fastVerify 的并发与诊断。
- */
-export function probeFromBoolean(name, fn, weight = 'strong') {
-  return { name, weight, fn: async () => { const v = await fn(); return v ? true : null; } };
-}
-
-/** 常用探针工厂：DOM 状态读取（在指定 frame 里求值，返回 JSON） */
-export function domProbe(cdp, { name = 'dom', frameId = null, expr, pick = null, weight = 'strong' } = {}) {
-  return {
-    name, weight,
-    fn: async () => {
-      const raw = frameId
-        ? await cdp.evaluateInFrame({ frameId }, expr)
-        : await cdp.evaluate(expr);
-      const v = typeof raw === 'string' ? (() => { try { return JSON.parse(raw); } catch { return raw; } })() : raw;
-      return pick ? pick(v) : v;
-    },
-  };
-}
-
-/** 页面像素/文本变化探针（weak）：只证明"界面动了"，不能当成功 */
-export function changeProbe(cdp, { name = 'page-change', expr = 'document.body.innerText.length' } = {}) {
-  let baseline = null;
-  return {
-    name, weight: 'weak',
-    fn: async () => {
-      const v = await cdp.evaluate(expr).catch(() => null);
-      if (baseline === null) { baseline = v; return null; }
-      return String(v) !== String(baseline) ? { from: baseline, to: v } : null;
-    },
-  };
-}

@@ -78,7 +78,6 @@ function armIdle(ms = 30000) {
 let bridge = null;
 let onlineProbe = null;
 export function setHelperBridge(fn, onlineFn = null) { bridge = fn; onlineProbe = onlineFn; }
-export function hasBridge() { return !!bridge; }
 /** 宿主报告的 helper 在线状态；非融合模式返回 null（表示未知） */
 export function hostOnline() { try { return onlineProbe ? !!onlineProbe() : null; } catch { return null; } }
 

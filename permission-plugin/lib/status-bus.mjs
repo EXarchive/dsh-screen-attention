@@ -164,7 +164,3 @@ export function readState(dir) {
   if (!existsSync(file)) return null;
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
 }
-
-export function defaultStatusDir(baseDir) {
-  return join(baseDir || process.cwd(), 'out', 'status');
-}

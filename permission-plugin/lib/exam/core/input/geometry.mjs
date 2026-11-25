@@ -157,12 +157,3 @@ export function roundTripError(geo, cssX, cssY) {
   const ex = Math.abs(backX - cssX), ey = Math.abs(backY - cssY);
   return { ok: ex < 2 && ey < 2, ex: +ex.toFixed(2), ey: +ey.toFixed(2) };
 }
-
-/** 校准是否还有效（窗口尺寸/视口变了就得重测） */
-export function stillValid(geo, { hwnd, viewport } = {}, ttlMs = 120000) {
-  if (!geo || !geo.ok) return false;
-  if (Date.now() - geo.at > ttlMs) return false;
-  if (hwnd && geo.hwnd !== hwnd) return false;
-  if (viewport && (geo.viewport.w !== viewport.w || geo.viewport.h !== viewport.h)) return false;
-  return true;
-}

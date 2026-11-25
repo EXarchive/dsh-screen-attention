@@ -111,22 +111,3 @@ export async function buildProbe({ cdp = null, windowTitle = null, processName =
   }
   return probe;
 }
-
-/** 汇总 probe 里所有层的题目信号，适配器用这个判分更准 */
-export function aggregateSignals(probe) {
-  const sum = { timu: 0, qli: 0, radios: 0, checks: 0, textLen: 0 };
-  if (probe && probe.dom) {
-    sum.timu += probe.dom.timu || 0;
-    sum.qli += probe.dom.qli || 0;
-    sum.radios += probe.dom.radios || 0;
-    sum.checks += probe.dom.checks || 0;
-  }
-  for (const f of (probe && probe.frameQuestions) || []) {
-    sum.timu += f.timu || 0;
-    sum.qli += f.qli || 0;
-    sum.radios += f.radios || 0;
-    sum.checks += f.checks || 0;
-    sum.textLen += f.textLen || 0;
-  }
-  return sum;
-}

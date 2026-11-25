@@ -43,7 +43,7 @@ chk('start 返回配置', started.started === true && !!started.config);
 
 // 等第一轮真的落地（helper 冷启动时首次 sheet 可能 2s+，固定 sleep 会 flaky）
 let mid = null;
-for (let i = 0; i < 25; i++) {
+for (let i = 0; i < 45; i++) {
   await new Promise((r) => setTimeout(r, 400));
   mid = await tools.get('saperm_vision_stream').execute({ action: 'status' });
   if (mid.polls >= 1) break;

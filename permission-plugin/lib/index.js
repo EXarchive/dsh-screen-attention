@@ -442,7 +442,7 @@ function friendlyHelperError(e) {
 
 export function sanitizeJson(v) {
   if (v === undefined || typeof v === 'function' || typeof v === 'symbol') return null
-  if (typeof v === 'number') return Number.isFinite(v) ? v : 0
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null
   if (Array.isArray(v)) return v.map(sanitizeJson)
   if (v && typeof v === 'object') {
     const out = {}
@@ -1357,8 +1357,23 @@ export function apply(ctx) {
           })
           return v
         } catch (e) {
-          bus.end(item, { ok: false, ms: Date.now() - t0, err: (e && e.message) || String(e) })
-          throw e
+          // 统一失败形状：以前"失败"有四种样子（抛异常 15 个 / ok:false 7 个 /
+          // skipped 1 个 / 干脆不报错），AI 得为每个工具写一套判断。
+          // 现在一律 { ok:false, reason, error, tool, hint }，原始异常只作为 error 文本。
+          const msg = (e && e.message) || String(e) || 'unknown-error';
+          const out = {
+            ok: false,
+            reason: /超时|timeout/i.test(msg) ? 'timeout'
+              : /离线|未运行|not running/i.test(msg) ? 'helper-offline'
+                // 缺参/参数非法要能单独判出来（否则 AI 会把"我传错了"当成"环境坏了"去重试）
+                : /参数|必须|需要|缺少|invalid|required|not present|必须是|missing/i.test(msg) ? 'bad-args'
+                  : 'threw',
+            error: msg.slice(0, 300),
+            tool: def.name,
+            hint: '这个工具抛了异常（多为环境或参数问题）：看 error 原文；helper 相关先跑 saperm_health',
+          };
+          bus.end(item, { ok: false, ms: Date.now() - t0, err: out.error, note: out.reason })
+          return sanitizeJson(out)
         }
       },
       output: {
