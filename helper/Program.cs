@@ -611,6 +611,53 @@ static class Win
         KeyUp(vk);
     }
 
+    [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
+
+    // 需要 KEYEVENTF_EXTENDEDKEY 的键（否则会被当成小键盘/方向混淆）
+    static bool IsExtKey(ushort vk) => vk == 0x21 || vk == 0x22 || vk == 0x23 || vk == 0x24 || vk == 0x25 || vk == 0x26
+        || vk == 0x27 || vk == 0x28 || vk == 0x2D || vk == 0x2E || vk == 0x90 || vk == 0x91 || vk == 0x5B || vk == 0x5C || vk == 0x6F;
+
+    /// <summary>
+    /// 扫描码模式（KEYEVENTF_SCANCODE）。
+    /// 为什么需要：一部分应用/游戏/远程终端只认硬件扫描码，不认虚拟键码（SendInput 的 vk 模式）。
+    /// 扫描码 + 扩展键标志跟真键盘发出的东西几乎一样，兼容性明显好于 vk 模式。
+    /// </summary>
+    public static void KeyDownSc(ushort vk)
+    {
+        uint sc = MapVirtualKey(vk, 0);   // MAPVK_VK_TO_VSC
+        // 扩展键扫描码要带 0xE0 前缀，KEYEVENTF_EXTENDEDKEY 就是在让系统补这个前缀
+        var a = new INPUT[1];
+        a[0].type = 1;
+        a[0].ki.scan = (ushort)sc;
+        a[0].ki.flags = 0x0008 | (IsExtKey(vk) ? 0x0001u : 0u);   // SCANCODE (| EXTENDEDKEY)
+        Send(a);
+    }
+
+    public static void KeyUpSc(ushort vk)
+    {
+        uint sc = MapVirtualKey(vk, 0);
+        var a = new INPUT[1];
+        a[0].type = 1;
+        a[0].ki.scan = (ushort)sc;
+        a[0].ki.flags = 0x0008 | 0x0002 | (IsExtKey(vk) ? 0x0001u : 0u);   // SCANCODE | KEYUP (| EXTENDEDKEY)
+        Send(a);
+    }
+
+    public static void KeyPressSc(ushort vk, int holdMs = 0)
+    {
+        KeyDownSc(vk);
+        Thread.Sleep(holdMs > 0 ? Math.Min(holdMs, 10000) : 12);
+        KeyUpSc(vk);
+    }
+
+    /// <summary>相对移动（Raw Input 应用要的形态）：不定位光标，只报位移增量。</summary>
+    public static void MouseMoveRel(int dx, int dy)
+    {
+        var a = new INPUT[1];
+        a[0].type = 0; a[0].mi.dx = dx; a[0].mi.dy = dy; a[0].mi.flags = 0x0001;   // MOUSEEVENTF_MOVE（无 ABSOLUTE）
+        Send(a);
+    }
+
     public static string ForegroundTitle()
     {
         try
@@ -3691,15 +3738,41 @@ class Program
             case "key":
                 {
                     GuardInject();
-                    Win.KeyPress(Win.VkOf(req.GetProperty("name").GetString()));
-                    return new { done = true };
+                    ushort vk2 = Win.VkOf(req.GetProperty("name").GetString());
+                    bool sc2 = req.TryGetProperty("scancode", out var psc2) && psc2.ValueKind == JsonValueKind.True;
+                    if (sc2) Win.KeyPressSc(vk2); else Win.KeyPress(vk2);
+                    return new { done = true, mode = sc2 ? "scancode" : "vk" };
                 }
             case "hotkey":
                 {
                     GuardInject();
                     var keys = req.GetProperty("keys").EnumerateArray().Select(x => x.GetString()).ToArray();
+                    bool sc = req.TryGetProperty("scancode", out var psc) && psc.ValueKind == JsonValueKind.True;
+                    if (sc)
+                    {
+                        // 扫描码模式：按下顺序、抬起逆序（与真键盘一致）
+                        var vks = keys.Select(k => Win.VkOf(k)).ToArray();
+                        foreach (var vk in vks) Win.KeyDownSc(vk);
+                        Thread.Sleep(18);
+                        for (int i = vks.Length - 1; i >= 0; i--) Win.KeyUpSc(vks[i]);
+                        return new { done = true, keys, mode = "scancode" };
+                    }
                     Win.Hotkey(keys);
-                    return new { done = true, keys };
+                    return new { done = true, keys, mode = "vk" };
+                }
+            case "cursor_get":
+                {
+                    Win.GetCursorPos(out var cp);
+                    return new { x = cp.X, y = cp.Y };
+                }
+            case "mouse_rel":
+                {
+                    GuardInject();
+                    int dx = req.GetProperty("dx").GetInt32();
+                    int dy = req.GetProperty("dy").GetInt32();
+                    int n = req.TryGetProperty("times", out var pt) ? Math.Max(1, Math.Min(50, pt.GetInt32())) : 1;
+                    for (int i = 0; i < n; i++) { Win.MouseMoveRel(dx, dy); Thread.Sleep(8); }
+                    return new { done = true, dx, dy, times = n, mode = "relative" };
                 }
             case "clipboard_get":
                 return new { text = Win.ClipboardGet() };
