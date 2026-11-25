@@ -22,6 +22,11 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ACTIONABLE_ROLES = /^(Button|CheckBox|RadioButton|ListItem|Hyperlink|MenuItem|TabItem|TreeItem|SplitButton)$/i;
+// 同名多个候选时按"能不能真的被调用"排序：
+// 实战：画图的「椭圆」同时有 ListItem（容器）和 Button（真按钮），
+// 选 ListItem 会退化到 Focus（不选中工具），必须优先 Button。
+const ROLE_RANK = { Button: 0, SplitButton: 0, CheckBox: 1, RadioButton: 1, MenuItem: 2, TabItem: 2, Hyperlink: 3, ListItem: 4, TreeItem: 4 };
+const roleRank = (r) => (ROLE_RANK[String(r)] ?? 9);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function createAct({ helperCall, dir }) {
@@ -110,7 +115,7 @@ export function createAct({ helperCall, dir }) {
         out.push({ ...it, hwnd, warmed: got.warmed, invoke: { name: String(it.text).trim(), role: it.role, contains: false } });
       }
     }
-    if (out.length) return out;
+    if (out.length) return out.sort((a, b) => roleRank(a.role) - roleRank(b.role));
 
     const labels = items.filter((x) => String(x.text || '').includes(want) && !ACTIONABLE_ROLES.test(String(x.role || '')));
     for (const lb of labels) {

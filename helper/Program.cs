@@ -3009,12 +3009,19 @@ class Program
         catch { }
     }
 
+    // 调用方通过 {"force":true} 明确要求"现在就做，别让位"。
+    // 为什么需要：本机存在持续的微小输入事件（实测 idle 在 0~700ms 之间跳），
+    // 让位检查几乎总是失败，连续自动化（如连续画几笔）会被自己挡住。
+    // 默认仍让位；只有调用方明确知道用户已授权时才传 force。
+    static bool _forceInject = false;
+
     static void GuardInject()
     {
         lock (LockObj)
         {
             if (locked) throw new Exception("LOCKED: 注入已锁定（热键或 stop 命令）");
         }
+        if (_forceInject) return;   // 显式 force：跳过让位（仍受 locked 约束）
         // 让位语义：用户点击审批"允许"按钮本身是输入活动，注入立即执行必然撞车。
         // 等待用户停止操作（IdleMs >= 阈值）再注入，最多等 5s；持续操作才报 USER_ACTIVE。
         const int minIdle = 300;
@@ -3030,6 +3037,15 @@ class Program
 
     static object Run(string cmd, JsonElement req)
     {
+        // 每条命令先解析 force（一次设置，GuardInject 全局读）
+        _forceInject = false;
+        try
+        {
+            if (req.ValueKind == JsonValueKind.Object && req.TryGetProperty("force", out var pf)
+                && (pf.ValueKind == JsonValueKind.True || (pf.ValueKind == JsonValueKind.String && pf.GetString() == "true")))
+                _forceInject = true;
+        }
+        catch { }
         switch (cmd)
         {
             case "handshake":
