@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using SaHelper;   // HidVirtual（虚拟 HID 键鼠）
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Drawing.Drawing2D;
@@ -3764,6 +3765,56 @@ class Program
                 {
                     Win.GetCursorPos(out var cp);
                     return new { x = cp.X, y = cp.Y };
+                }
+            // ── 虚拟 HID 设备（HIDMaestro UMDF2 驱动）──
+            case "hid_init":
+                {
+                    string kb = req.TryGetProperty("keyboard", out var pkb) ? pkb.GetString() : null;
+                    string ms = req.TryGetProperty("mouse", out var pms) ? pms.GetString() : null;
+                    bool okHid = HidVirtual.Ensure(kb, ms);
+                    return new { ok = okHid, ready = HidVirtual.Ready, keyboard = HidVirtual.KeyboardProfile, mouse = HidVirtual.MouseProfile, error = HidVirtual.LastError };
+                }
+            case "hid_api":
+                return new { lines = HidVirtual.DescribeApi() };
+            case "hid_status":
+                return new { ready = HidVirtual.Ready, keyboard = HidVirtual.KeyboardProfile, mouse = HidVirtual.MouseProfile, error = HidVirtual.LastError };
+            case "hid_dispose":
+                HidVirtual.Dispose();
+                return new { done = true, ready = HidVirtual.Ready };
+            case "hid_key":
+                {
+                    GuardInject();
+                    var names = req.TryGetProperty("keys", out var pk) ? pk.EnumerateArray().Select(x => x.GetString()).ToArray() : new string[0];
+                    string single = req.TryGetProperty("name", out var pn2) ? pn2.GetString() : null;
+                    if (single != null && names.Length == 0) names = new[] { single };
+                    int hold = req.TryGetProperty("holdMs", out var ph2) ? ph2.GetInt32() : 30;
+                    var usages = new List<byte>();
+                    var unknown = new List<string>();
+                    foreach (var n in names)
+                    {
+                        // 也允许直接给 HID usage（形如 u:0x04）
+                        if (n.StartsWith("u:"))
+                        {
+                            if (byte.TryParse(n.Substring(2), System.Globalization.NumberStyles.HexNumber, null, out var uv)) usages.Add(uv);
+                            else unknown.Add(n);
+                            continue;
+                        }
+                        var u = HidVirtual.VkToUsage(Win.VkOf(n));
+                        if (u.HasValue) usages.Add(u.Value); else unknown.Add(n);
+                    }
+                    if (usages.Count == 0) return new { done = false, error = "没有可映射的键", unknown };
+                    bool okKey = HidVirtual.TapKeys(usages, hold);
+                    return new { done = okKey, via = "hid", usages = usages.Select(x => "0x" + x.ToString("X2")).ToArray(), unknown, ready = HidVirtual.Ready, error = HidVirtual.LastError };
+                }
+            case "hid_mouse":
+                {
+                    GuardInject();
+                    int hdx = req.TryGetProperty("dx", out var pdx) ? pdx.GetInt32() : 0;
+                    int hdy = req.TryGetProperty("dy", out var pdy) ? pdy.GetInt32() : 0;
+                    int btn = req.TryGetProperty("buttons", out var pb) ? pb.GetInt32() : 0;
+                    int wh = req.TryGetProperty("wheel", out var pw2) ? pw2.GetInt32() : 0;
+                    bool okM = HidVirtual.SubmitMouse(hdx, hdy, btn, wh);
+                    return new { done = okM, via = "hid", ready = HidVirtual.Ready, error = HidVirtual.LastError };
                 }
             case "mouse_rel":
                 {

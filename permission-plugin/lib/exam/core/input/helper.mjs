@@ -16,6 +16,9 @@ import { join } from 'node:path';
 
 const EXE_CANDIDATES = [
   process.env.SA_HELPER_EXE,
+  // 版本目录不再写死：helper 升级过 target framework（net9 → net10，为了虚拟 HID 驱动），
+  // 写死路径会让新编译的 exe 永远用不上（表现为 UNKNOWN_CMD）。按 net10 → net9 顺序找。
+  'C:\\Users\\Administrator\\PycharmProjects\\dsh-screen-attention\\helper\\bin\\Release\\net10.0-windows10.0.26100.0\\SaHelper.exe',
   'C:\\Users\\Administrator\\PycharmProjects\\dsh-screen-attention\\helper\\bin\\Release\\net9.0-windows10.0.19041.0\\SaHelper.exe',
   join(homedir(), '.dsh', 'bin', 'SaHelper.exe'),
 ].filter(Boolean);

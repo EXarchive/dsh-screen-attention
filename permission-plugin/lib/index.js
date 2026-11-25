@@ -24,7 +24,12 @@ export const inject = ['tools', 'agents']
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HELPER_EXE =
   process.env.SA_HELPER_EXE ||
-  join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net9.0-windows10.0.19041.0', 'SaHelper.exe')
+  // 版本目录不再写死（helper 已升到 net10 以支持虚拟 HID 驱动）；优先新版本，回落旧版本
+  [
+    join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe'),
+    join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net9.0-windows10.0.19041.0', 'SaHelper.exe'),
+  ].find((p) => { try { return existsSync(p) } catch { return false } })
+    || join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe')
 
 const L2_TOOLS = ['saperm_press', 'saperm_click', 'saperm_scroll', 'saperm_type', 'saperm_hotkey', 'saperm_clipboard', 'saperm_activate', 'saperm_excel', 'saperm_fill', 'saperm_act', 'saperm_say', 'saperm_overlay', 'saperm_topmost']
 const L3_TOOLS = ['saperm_drag', 'saperm_doubleclick']
