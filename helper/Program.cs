@@ -3579,14 +3579,18 @@ class Program
                     int x1 = req.GetProperty("x1").GetInt32(), y1 = req.GetProperty("y1").GetInt32();
                     int x2 = req.GetProperty("x2").GetInt32(), y2 = req.GetProperty("y2").GetInt32();
                     int dur = req.TryGetProperty("durationMs", out var dm) ? dm.GetInt32() : 300;
-                    Win.SetCursorPos(x1, y1);
+                    // 关键：必须用 SendInput 绝对移动（MouseMove），不能用 SetCursorPos。
+                    // SetCursorPos 只改光标位置、**不生成 WM_MOUSEMOVE**，画图/画板这类应用
+                    // 收不到拖拽，结果就是"拖了但什么都没画出来"（2026-11-26 实测踩过）。
+                    Win.MouseMove(x1, y1);
+                    Thread.Sleep(30);
                     Win.MouseDown(0x0002); // 左键按下（按住拖拽）
                     int steps = Math.Max(1, dur / 10);
                     for (int i = 1; i <= steps; i++)
                     {
                         int cx = x1 + (x2 - x1) * i / steps;
                         int cy = y1 + (y2 - y1) * i / steps;
-                        Win.SetCursorPos(cx, cy);
+                        Win.MouseMove(cx, cy);
                         Thread.Sleep(10);
                     }
                     Win.MouseUp(0x0004); // 左键释放
