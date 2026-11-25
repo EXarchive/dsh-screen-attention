@@ -39,3 +39,5 @@ out/backup-before-redirect/
 out/cookie-jars/
 # ollama 排查日志（手动启动时重定向产生）
 out/ollama-*.log
+# 状态面板的运行时数据（快照/事件流）
+out/status/

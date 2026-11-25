@@ -12,6 +12,7 @@ import { chromiumProfiles, scanProfile, readCookies, toCdpCookies, jarDir, saveJ
 // 融合自 dsh-exam-autopilot：答题/考试自动驾驶（exam_* 工具）
 import { apply as applyExam } from './exam/tools.js'
 import { setHelperBridge as setExamHelperBridge } from './exam/core/input/helper.mjs'
+import { createBus } from './status-bus.mjs'
 
 export const name = 'dsh-screen-attention-perm'
 export const inject = ['tools', 'agents']
@@ -52,6 +53,10 @@ export function isProducerSourceError(err) {
 // AI 视角截图交付目录（工作区文件 + 路径返回，图片不进对话，按需用视觉工具查看）
 const VIEW_DIR = join(PACKAGE_ROOT, '..', 'out', 'sa-view')
 const LOGS_DIR = join(PACKAGE_ROOT, '..', 'out', 'logs')
+// 状态面板的数据目录（面板服务 lib/status-server.mjs 读它）
+const STATUS_DIR = join(PACKAGE_ROOT, '..', 'out', 'status')
+// 事件总线：apply() 里创建，模块级持有（helperCall 也要记账）
+let bus = null
 // 后台网页渲染用的隔离 profile：绝不挂到用户真实 Edge/Chrome profile 上（铁律 2026-11-15）
 const WEB_ISO_DIR = join(PACKAGE_ROOT, '..', 'out', 'web-iso')
 // browser.mjs 读这个变量决定 user-data-dir；用插件目录而不是 TEMP，重启后登录态还在
@@ -368,6 +373,7 @@ function releaseHelper() {
 }
 
 function helperCall(cmd, args = {}, timeoutMs = 35000) {
+  const t0 = Date.now()
   // 在飞请求也算持有：否则空闲计时器可能在请求途中把 helper 关掉；
   // 结束后归还，refs 归 0 时重新武装空闲退出。
   acquireHelper()
@@ -398,7 +404,15 @@ function helperCall(cmd, args = {}, timeoutMs = 35000) {
       helperSingleton.proc.stdin.write(JSON.stringify({ ...args, id, cmd }) + '\n')
     })
   })
-  return p.then((v) => { release(); return v }, (e) => { release(); throw e })
+  return p.then(
+    (v) => {
+      release()
+      // 记账：面板要显示 helper 在干什么、耗时多少
+      try { bus && bus.setHelper({ online: true, lastCmd: cmd, lastMs: Date.now() - t0 }) } catch { }
+      return v
+    },
+    (e) => { release(); throw e },
+  )
 }
 
 function friendlyHelperError(e) {
@@ -461,6 +475,8 @@ export function dispose() {
 }
 
 export function apply(ctx) {
+  // 状态面板的事件总线（面板服务是独立进程，读 out/status/state.json）
+  if (!bus) { try { bus = createBus({ dir: STATUS_DIR }) } catch { } }
   const state = {
     l2: new Map(),
   l3: new Map(),
@@ -1174,7 +1190,24 @@ export function apply(ctx) {
       description: def.name === 'saperm_audio'
         ? def.description + UNTRUSTED_AUDIO_NOTE
         : UNTRUSTED_SCREEN_TOOLS.has(def.name) ? def.description + UNTRUSTED_NOTE : def.description,
-      execute: async (args, ...rest) => sanitizeJson(await def.execute(args || {}, ...rest)),
+      // 埋点：每次工具调用都记一条（开始/结束/耗时/后端/错误），供状态面板显示
+      execute: async (args, ...rest) => {
+        const item = bus.begin({ kind: 'tool', name: def.name, args: args || null })
+        const t0 = Date.now()
+        try {
+          const v = sanitizeJson(await def.execute(args || {}, ...rest))
+          bus.end(item, {
+            ok: !(v && v.ok === false),
+            via: (v && (v.via || (v.data && v.data.via))) || null,
+            ms: Date.now() - t0,
+            err: v && v.error ? v.error : null,
+          })
+          return v
+        } catch (e) {
+          bus.end(item, { ok: false, ms: Date.now() - t0, err: (e && e.message) || String(e) })
+          throw e
+        }
+      },
       output: {
         schema: { type: 'object', additionalProperties: true },
         render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
@@ -1221,7 +1254,7 @@ export function apply(ctx) {
   // ============ AI 自主视角：多尺度观察（L1 观察类，免审） ============
   register({
     name: 'saperm_view',
-    description: 'AI 自主设置观察视角：截取指定屏幕区域（省略 x/y/w/h=全屏），scale>1 拉近放大，返回图片文件路径+该区域在大图中的屏幕坐标 rect（用于多尺度对应：大图=全屏截图，小图=本区域裁剪，rect 即对应关系）。同时把该视角标记到注意力小窗（红框+note）。观察类，无需审批',
+    description: 'AI 自主设置观察视角：截取指定屏幕区域（省略 x/y/w/h=全屏），scale>1 拉近放大，返回图片文件路径+该区域在大图中的屏幕坐标 rect（用于多尺度对应：大图=全屏截图，小图=本区域裁剪，rect 即对应关系）。默认**不**在浮窗画红框（红框只在浮窗可见，对判断无增益）；要人工核对视角时传 mark:true。观察类，无需审批',
     parameters: {
       type: 'object',
       properties: {
@@ -1233,6 +1266,7 @@ export function apply(ctx) {
         maxW: { type: 'integer', description: '输出图最大宽度（默认 0=不限制）' },
         quality: { type: 'string', description: '四档清晰度：low=798 / standard=1050 / high=1260 / ultra=1596（优先于 maxW）' },
         note: { type: 'string', description: '视野说明（显示在小窗底部，如"查看的是按钮区"）' },
+        mark: { type: 'boolean', description: 'true=同时在注意力小窗画红框标记这次视角（默认 false）' },
       },
     },
     execute: async (args) => {
@@ -1246,7 +1280,9 @@ export function apply(ctx) {
       const rect = shot.rect || null
       state.overlayOpen = true
       refreshAutoCleanup()
-      if (rect) {
+      if (rect && args.mark === true) {
+        // 默认不再自动在浮窗上画"AI 视角"红框：红框只在浮窗里可见，对 AI 判断没有信息增益，
+        // 反而每次截图都闪一下。要人工核对视角时显式传 mark:true。
         try { await helperCall('overlay_set', { region: rect, note: args.note || 'AI 视角' }) } catch {}
       }
       const iw = shot.bw || shot.w, ih = shot.bh || shot.h
