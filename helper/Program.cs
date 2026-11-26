@@ -3855,6 +3855,58 @@ class Program
                     Win.MouseUp(0x0004); // 左键释放
                     return new { done = true, mode = useHid ? "sendinput-fallback" : "sendinput" };
                 }
+            case "stroke_paths":
+                {
+                    // 多笔画：每条路径一次"按下→移动→抬起"。
+                    // 单笔只能画一条连续曲线；位图骨架被交叉点切成多段时必须分开画，
+                    // 否则会在段与段之间拉出跨图的直线（实测画成 X 形）。
+                    GuardInject();
+                    long hwndSP = req.TryGetProperty("hwnd", out var phsp) ? phsp.GetInt64() : 0;
+                    var allPathsSP = new List<List<(int x, int y)>>();
+                    foreach (var arr in req.GetProperty("paths").EnumerateArray())
+                    {
+                        var one = new List<(int x, int y)>();
+                        foreach (var el in arr.EnumerateArray())
+                            one.Add((el.GetProperty("x").GetInt32(), el.GetProperty("y").GetInt32()));
+                        if (one.Count >= 2) allPathsSP.Add(one);
+                    }
+                    if (allPathsSP.Count == 0) return new { done = false, error = "no-paths" };
+                    int gapSP = req.TryGetProperty("gapMs", out var pgsp) ? pgsp.GetInt32() : 4;
+                    var tSP = hwndSP > 0 ? new IntPtr(hwndSP) : IntPtr.Zero;
+                    bool topSP = false;
+                    try
+                    {
+                        if (tSP != IntPtr.Zero)
+                        {
+                            if (Win.IsIconic(tSP)) { Win.ShowWindow(tSP, 9); Thread.Sleep(300); }
+                            Win.SetForegroundWindow(tSP); Thread.Sleep(120);
+                            Win.SetWindowPos(tSP, Win.HWND_TOPMOST, 0, 0, 0, 0, Win.SWP_NOMOVE | Win.SWP_NOSIZE | Win.SWP_SHOWWINDOW);
+                            topSP = true; Thread.Sleep(120);
+                            Win.RECT rSP; Win.GetWindowRect(tSP, out rSP);
+                            var first = allPathsSP[0][0];
+                            if (first.x < rSP.L || first.x >= rSP.R || first.y < rSP.T || first.y >= rSP.B)
+                                return new { done = false, reason = "start-outside-window", first = new { first.x, first.y }, windowRect = new { x = rSP.L, y = rSP.T, w = rSP.R - rSP.L, h = rSP.B - rSP.T } };
+                        }
+                        int drawn = 0, totalPtsSP = 0;
+                        foreach (var path in allPathsSP)
+                        {
+                            Win.MouseMove(path[0].x, path[0].y); Thread.Sleep(25);
+                            Win.MouseDown(0x0002); Thread.Sleep(15);
+                            foreach (var q in path.Skip(1)) { Win.MouseMove(q.x, q.y); Thread.Sleep(gapSP); }
+                            Thread.Sleep(15);
+                            Win.MouseUp(0x0004); Thread.Sleep(45);
+                            drawn++; totalPtsSP += path.Count;
+                        }
+                        return new { done = true, strokes = drawn, points = totalPtsSP };
+                    }
+                    finally
+                    {
+                        if (topSP && tSP != IntPtr.Zero)
+                        {
+                            try { Win.SetWindowPos(tSP, Win.HWND_NOTOPMOST, 0, 0, 0, 0, Win.SWP_NOMOVE | Win.SWP_NOSIZE | Win.SWP_SHOWWINDOW); } catch { }
+                        }
+                    }
+                }
             case "stroke":
                 {
                     // 按点数组画一条连续轨迹（折线逼近曲线）。
@@ -3988,19 +4040,22 @@ class Program
                             if (xx < ix0) ix0 = xx; if (xx > ix1) ix1 = xx;
                             if (yy < iy0) iy0 = yy; if (yy > iy1) iy1 = yy;
                         }
-                    var ordered = Trace.Path(bin, cw, ch);
+                    var allPaths = Trace.Paths(bin, cw, ch);
+                    var ordered = allPaths.Count > 0 ? allPaths.OrderByDescending(p => p.Count).First() : new List<(int x, int y)>();
 
                     // ── 交叉验证：路径覆盖了多少骨架 / 路径 bbox 是否缩水 ──
                     // 这一步是为"数据出入"加的：扫描说墨迹到某个范围，骨架/路径可能只覆盖一部分，
                     // 不报出来调用方会以为识别成功了。
                     var warn = new List<string>();
                     int px0 = int.MaxValue, py0 = int.MaxValue, px1 = int.MinValue, py1 = int.MinValue;
-                    foreach (var q in ordered)
-                    {
-                        if (q.x < px0) px0 = q.x; if (q.x > px1) px1 = q.x;
-                        if (q.y < py0) py0 = q.y; if (q.y > py1) py1 = q.y;
-                    }
-                    double coverPoints = skelCount > 0 ? (double)ordered.Count / skelCount : 0;
+                    // 用**全部路径**的 bbox（不是最长那条），否则会误报"覆盖不足"
+                    foreach (var pathOne in allPaths)
+                        foreach (var q in pathOne)
+                        {
+                            if (q.x < px0) px0 = q.x; if (q.x > px1) px1 = q.x;
+                            if (q.y < py0) py0 = q.y; if (q.y > py1) py1 = q.y;
+                        }
+                    double coverPoints = skelCount > 0 ? (double)allPaths.Sum(p => p.Count) / skelCount : 0;
                     if (ordered.Count == 0) warn.Add("路径为空：骨架可能全是闭环或噪声");
                     else
                     {
@@ -4041,6 +4096,21 @@ class Program
                         screenPts.Add(new { x = (int)Math.Round(rwTB.L + tx + lx2) + offX, y = (int)Math.Round(rwTB.T + ty + ly2) + offY });
                     }
 
+                    // 多路径：每条分支单独一笔，坐标同样换算到屏幕
+                    var screenPaths = new List<object>();
+                    foreach (var path in allPaths)
+                    {
+                        var one = new List<object>();
+                        foreach (var pp in path)
+                        {
+                            double lx3 = (pp.x - (x0 - tx)) * scaleTB;
+                            double ly3 = (pp.y - (y0 - ty)) * scaleTB;
+                            one.Add(new { x = (int)Math.Round(rwTB.L + tx + lx3) + offX, y = (int)Math.Round(rwTB.T + ty + ly3) + offY });
+                        }
+                        if (one.Count >= 2) screenPaths.Add(one);
+                    }
+                    int totalPts = allPaths.Sum(p => p.Count);
+
                     return new
                     {
                         ok = true,
@@ -4048,11 +4118,14 @@ class Program
                         inkPixels = blackCount,
                         skeletonPoints = skelCount,
                         pathPoints = ordered.Count,
-                        coverage = Math.Round(coverPoints, 3),
+                        pathCount = allPaths.Count,
+                        totalPathPoints = totalPts,
+                        coverage = Math.Round(skelCount > 0 ? (double)totalPts / skelCount : 0, 3),
                         inkBBox = new { x = x0 + ix0, y = y0 + iy0, w = ix1 - ix0, h = iy1 - iy0 },
                         pathBBox = ordered.Count > 0 ? (object)new { x = x0 + px0, y = y0 + py0, w = px1 - px0, h = py1 - py0 } : null,
                         warnings = warn,
                         points = screenPts,
+                        paths = screenPaths,
                         window = new { x = rwTB.L, y = rwTB.T, w = bwTB, h = bhTB },
                         note = "points 已是屏幕坐标；warnings 非空说明识别不完整，别直接拿去画",
                     };
@@ -5138,8 +5211,79 @@ static class Trace
         }
     }
 
-    /// <summary>路径追踪：遍历所有端点各走一遍，取最长的那条（G 谱号这类多圈重叠的图形，
-    /// 骨架会分叉，只从第一个端点走会只覆盖一段）。</summary>
+    /// <summary>
+    /// 多路径抽取：把骨架的所有分支都提出来（每条一笔）。
+    /// 单路径只能覆盖 34%（实测 G 谱号），因为螺旋各圈在交叉点分叉；
+    /// 多路径把每条分支都走一遍，才能完整复制复杂图形。
+    /// </summary>
+    public static List<List<(int x, int y)>> Paths(bool[,] img, int w, int h)
+    {
+        int Count(int x, int y)
+        {
+            int c = 0;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    if (dx == 0 && dy == 0) continue;
+                    int nx = x + dx, ny = y + dy;
+                    if (nx >= 0 && ny >= 0 && nx < w && ny < h && img[nx, ny]) c++;
+                }
+            return c;
+        }
+
+        var seen = new bool[w, h];
+        var result = new List<List<(int x, int y)>>();
+        while (true)
+        {
+            (int x, int y) start = (-1, -1);
+            // 先走端点（分支的起点），保证每条分支都被单独提出来
+            for (int y = 0; y < h && start.x < 0; y++)
+                for (int x = 0; x < w; x++)
+                    if (img[x, y] && !seen[x, y] && Count(x, y) == 1) { start = (x, y); break; }
+            // 剩下的闭环：任取未访问点
+            if (start.x < 0)
+                for (int y = 0; y < h && start.x < 0; y++)
+                    for (int x = 0; x < w; x++)
+                        if (img[x, y] && !seen[x, y]) { start = (x, y); break; }
+            if (start.x < 0) break;
+
+            var path = WalkFrom(img, seen, w, h, start);
+            if (path.Count >= 3) result.Add(path);
+        }
+        return result;
+    }
+
+    /// <summary>从起点沿未访问的骨架走一条分支，走过的点标记到 seen（全局）。</summary>
+    static List<(int x, int y)> WalkFrom(bool[,] img, bool[,] seen, int w, int h, (int x, int y) start)
+    {
+        var path = new List<(int x, int y)> { start };
+        seen[start.x, start.y] = true;
+        var cur = start;
+        int pdx = 0, pdy = 0;
+        while (true)
+        {
+            (int x, int y) best = (-1, -1);
+            int bestScore = int.MinValue;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    if (dx == 0 && dy == 0) continue;
+                    int nx = cur.x + dx, ny = cur.y + dy;
+                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                    if (!img[nx, ny] || seen[nx, ny]) continue;
+                    int score = dx * pdx + dy * pdy;
+                    if (score > bestScore) { bestScore = score; best = (nx, ny); }
+                }
+            if (best.x < 0) break;
+            seen[best.x, best.y] = true;
+            pdx = best.x - cur.x; pdy = best.y - cur.y;
+            cur = best;
+            path.Add(cur);
+        }
+        return path;
+    }
+
+    /// <summary>路径追踪：遍历所有端点各走一遍，取最长的那条。</summary>
     public static List<(int x, int y)> Path(bool[,] img, int w, int h)
     {
         int Count(int x, int y)
