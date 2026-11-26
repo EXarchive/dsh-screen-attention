@@ -3835,8 +3835,27 @@ class Program
                     int hdy = req.TryGetProperty("dy", out var pdy) ? pdy.GetInt32() : 0;
                     int btn = req.TryGetProperty("buttons", out var pb) ? pb.GetInt32() : 0;
                     int wh = req.TryGetProperty("wheel", out var pw2) ? pw2.GetInt32() : 0;
-                    bool okM = HidVirtual.SubmitMouse(hdx, hdy, btn, wh);
-                    return new { done = okM, via = "hid", ready = HidVirtual.Ready, error = HidVirtual.LastError };
+                    bool okM = true;
+                    if (wh != 0)
+                    {
+                        // HID 滚轮字段是 1 字节有符号（-127..127）：传 -600 会被截断成一个随机小值。
+                        // 按每次 ≤120 分批发，跟真人滚多格的行为一致。
+                        int times = Math.Max(1, Math.Min(20, (Math.Abs(wh) + 119) / 120));
+                        int step = wh / times;
+                        if (step == 0) step = wh > 0 ? 1 : -1;
+                        for (int i = 0; i < times; i++)
+                        {
+                            if (!HidVirtual.SubmitMouse(hdx, hdy, btn, Math.Clamp(step, -127, 127))) { okM = false; break; }
+                            Thread.Sleep(15);
+                        }
+                        // 位移只在第一批发，避免重复移动
+                        if (okM && (hdx != 0 || hdy != 0)) okM = HidVirtual.SubmitMouse(hdx, hdy, btn, 0);
+                    }
+                    else
+                    {
+                        okM = HidVirtual.SubmitMouse(hdx, hdy, btn, 0);
+                    }
+                    return new { done = okM, via = "hid", ready = HidVirtual.Ready, wheel = wh, error = HidVirtual.LastError };
                 }
             case "mouse_rel":
                 {
