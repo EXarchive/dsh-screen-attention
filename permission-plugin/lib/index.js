@@ -4423,11 +4423,24 @@ export function apply(ctx) {
         return { ok: true, action, ...r };
       }
       if (action === 'init') {
+        // 先 dispose 再建：HIDMaestro 的设备可能被外部（cleanup / 另一个 helper / 手动卸载）移除，
+        // 而 helper 里的 HMContext 还握着失效句柄 —— 直接复用会"报成功但设备不存在"（假成功，实测过）。
+        await helperCall('hid_dispose', {}, 15000).catch(() => { })
+        hidReady = false
         const r = await helperCall('hid_init', { keyboard: args.keyboard || null, mouse: args.mouseProfile || null }, 240000)
-          .catch((e) => ({ ok: false, error: String(e && e.message || e) }));
-        hidReady = !!(r && r.ready);
-        try { bus && bus.setGuard({ hid: { ready: hidReady, keyboard: r && r.keyboard, mouse: r && r.mouse, error: r && r.error } }) } catch { }
-        return { ok: hidReady, action, ...r, hint: hidReady ? undefined : '装驱动需要管理员权限；失败时会自动回退 SendInput' };
+          .catch((e) => ({ ok: false, error: String(e && e.message || e) }))
+        // 光看 ready 不够：核对设备管理器里真的有没有设备（挡住假成功）
+        let devices = null
+        try {
+          const v = await helperCall('hid_verify', {}, 15000).catch(() => null)
+          devices = v && typeof v.count === 'number' ? v.count : null
+        } catch { }
+        hidReady = !!(r && r.ready) && (devices === null || devices > 0)
+        try { bus && bus.setGuard({ hid: { ready: hidReady, keyboard: r && r.keyboard, mouse: r && r.mouse, error: r && r.error, devices } }) } catch { }
+        return {
+          ok: hidReady, action, ...r, devices,
+          hint: hidReady ? undefined : (devices === 0 ? '驱动报成功但设备管理器里没有设备：可能被外部 cleanup 移除，重试 init 或重启 helper' : '装驱动需要管理员权限；失败时会自动回退 SendInput'),
+        };
       }
       if (action === 'key') {
         const keys = Array.isArray(args.keys) && args.keys.length ? args.keys : (args.name ? [args.name] : []);

@@ -3778,6 +3778,28 @@ class Program
                 return new { lines = HidVirtual.DescribeApi() };
             case "hid_status":
                 return new { ready = HidVirtual.Ready, keyboard = HidVirtual.KeyboardProfile, mouse = HidVirtual.MouseProfile, error = HidVirtual.LastError };
+            case "hid_verify":
+                {
+                    // 光看 HidVirtual.Ready 会假成功：设备可能已被外部（cleanup / 另一个 helper / 手动卸载）
+                    // 移除，而 HMContext 仍返回成功。这里直接数注册表里实际存在的 HM_ 设备节点。
+                    int cnt = 0;
+                    var names = new List<string>();
+                    try
+                    {
+                        using (var root = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\ROOT\HIDCLASS"))
+                        {
+                            if (root != null)
+                            {
+                                foreach (var n in root.GetSubKeyNames())
+                                {
+                                    if (n.StartsWith("HM_", StringComparison.OrdinalIgnoreCase)) { cnt++; if (names.Count < 8) names.Add(n); }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    return new { count = cnt, names, ready = HidVirtual.Ready };
+                }
             case "hid_dispose":
                 HidVirtual.Dispose();
                 return new { done = true, ready = HidVirtual.Ready };
