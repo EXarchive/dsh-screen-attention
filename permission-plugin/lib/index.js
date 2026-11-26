@@ -19,6 +19,7 @@ import { createInbox } from './inbox.mjs'
 import { createAct } from './act.mjs'
 // 成本梯度决策（peek/read/understand + auto）—— 纯函数，单测在 tests/vision-ladder.mjs
 import { decideTier, readHasContent, TIER_COST } from './vision-ladder.mjs'
+import { createHash } from 'node:crypto'
 
 export const name = 'dsh-screen-attention-perm'
 export const inject = ['tools', 'agents']
@@ -83,6 +84,8 @@ let inboxStore = null
 let hidReady = false
 // 未包装的工具实现表（register 时填），给编排型工具复用
 const toolDefs = new Map()
+// saperm_preflight 的截图哈希缓存：用来回答"世界到底有没有变"
+const preflightLastHash = new Map()
 // 后台网页渲染用的隔离 profile：绝不挂到用户真实 Edge/Chrome profile 上（铁律 2026-11-15）
 const WEB_ISO_DIR = join(PACKAGE_ROOT, '..', 'out', 'web-iso')
 // browser.mjs 读这个变量决定 user-data-dir；用插件目录而不是 TEMP，重启后登录态还在
@@ -1822,19 +1825,39 @@ export function apply(ctx) {
   // 直接向它要画面。这样"看屏幕"就升级成"看任意窗口"。
   register({
     name: 'saperm_window',
-    description: '抓指定窗口自身的内容，**不依赖它是否可见**（被别的窗口盖住、在后台都行）；也可以列出所有可抓窗口。action: list（默认，列窗口）/ shot（抓图，按 title 或 hwnd）。与 saperm_target 配合可做后台窗口的持续观察。L0 观察，无需审批',
+    description: '窗口操作。action: list（默认，列窗口）/ shot（抓图，按 title 或 hwnd）/ move（改位置尺寸：hwnd + x/y/w/h）。**move 专治"画布被窗口裁掉导致缩放变化、坐标算不准"**：把窗口开到能完整容纳画布，缩放回到 100% 后坐标就是 1:1。与 saperm_target 配合可做后台窗口的持续观察。',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', description: 'list（默认）/ shot（抓图）' },
+        action: { type: 'string', description: 'list（默认）/ shot（抓图）/ move（改位置尺寸）' },
         title: { type: 'string', description: '窗口标题的一部分（子串匹配）' },
         hwnd: { type: 'integer', description: '窗口句柄（比标题更准）' },
-        quality: { type: 'string', description: 'low=798 / standard=1050 / high=1260（默认）/ ultra=1596 / max=2048（1:1 原图，验收细节用）' },
-        maxW: { type: 'integer', description: '输出最大宽度（覆盖 quality，上限 2048）' },
+        quality: { type: 'string', description: 'shot 用：low=798 / standard=1050 / high=1260（默认）/ ultra=1596 / max=2048（1:1 原图，验收细节用）' },
+        maxW: { type: 'integer', description: 'shot 用：输出最大宽度（覆盖 quality，上限 2048）' },
+        x: { type: 'integer', description: 'move 用：窗口左上 x' },
+        y: { type: 'integer', description: 'move 用：窗口左上 y' },
+        w: { type: 'integer', description: 'move 用：窗口宽' },
+        h: { type: 'integer', description: 'move 用：窗口高' },
       },
     },
     execute: async (args) => {
-      const action = String(args.action || 'list')
+      const action = String(args.action || 'list').toLowerCase()
+      if (action === 'move') {
+        let hwnd = Number(args.hwnd) || 0
+        if (!hwnd && args.title) {
+          const w0 = await helperCall('windows', {}, 10000).catch(() => null)
+          const hit = ((w0 && w0.windows) || []).find((x) => String(x.title || '').includes(args.title))
+          if (!hit) return { ok: false, reason: 'window-not-found', title: args.title };
+          hwnd = hit.hwnd;
+        }
+        if (!hwnd) return { ok: false, reason: 'bad-args', error: 'move 需要 hwnd 或 title' };
+        if (![args.x, args.y, args.w, args.h].every((v) => Number.isFinite(v))) {
+          return { ok: false, reason: 'bad-args', error: 'move 需要 x/y/w/h 四个数' };
+        }
+        const r = await helperCall('window_move', { hwnd, x: args.x, y: args.y, w: args.w, h: args.h }, 20000)
+          .catch((e) => ({ done: false, error: String((e && e.message) || e) }));
+        return { ok: !!(r && r.done), action: 'move', hwnd, ...r };
+      }
       if (action === 'list') {
         const w = await helperCall('windows')
         const list = ((w && w.windows) || []).filter((x) => x.w >= 200 && x.h >= 120)
@@ -4410,6 +4433,82 @@ export function apply(ctx) {
       } catch (e) {
         return { error: String((e && e.message) || e), items: [] }
       }
+    },
+  })
+
+  register({
+    name: 'saperm_preflight',
+    description: '操作前检查（**只给交叉验证信息，不做通过/拒绝判定** —— 判断留给调用方）。一次原子返回：窗口有效性/可见/最小化/cloaked/前台/是否移位、每个坐标的两套归属判据（WindowFromPoint 与窗口矩形包含）、目标控件是否还在原位、有没有别人在动、这次操作会留下的副作用。附带 readings 人话线索。**每次点击/拖拽/绘制前都该调它**：单看任何一条判据都可能误判（WinUI 的 WindowFromPoint 会穿透到桌面，但矩形判据是准的）。L0 观察',
+    parameters: {
+      type: 'object',
+      properties: {
+        hwnd: { type: 'integer', description: '目标窗口' },
+        points: { type: 'array', description: '要操作的坐标 [{x,y},...]（会查每个坐标现在属于谁）', items: { type: 'object', properties: { x: { type: 'integer' }, y: { type: 'integer' } } } },
+        target: { type: 'string', description: '要按的控件文本（如「铅笔」），查它是否还在原位' },
+        expectRect: { type: 'object', description: '你算坐标时用的窗口 rect {x,y,w,h}；给了就能判断窗口是否移位', properties: { x: { type: 'integer' }, y: { type: 'integer' }, w: { type: 'integer' }, h: { type: 'integer' } } },
+        evidence: { type: 'boolean', description: 'true=附带截图哈希（第 8 项：独立证据）' },
+      },
+    },
+    execute: async (args) => {
+      const hwnd = Number(args.hwnd) || 0;
+      const pts = Array.isArray(args.points) ? args.points.filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y)) : [];
+      const r = await helperCall('preflight', {
+        hwnd,
+        points: pts,
+        target: args.target || null,
+        expectRect: args.expectRect || null,
+      }, 40000).catch((e) => ({ error: String((e && e.message) || e) }));
+      if (r && r.error) return { ok: false, error: r.error };
+
+      // 第 8 项：独立证据（截图哈希）。证"世界有没有变"要靠它，不能只靠 done:true
+      let evidence = null;
+      if (args.evidence && hwnd) {
+        const shot = await helperCall('window_capture', { hwnd, maxW: 640 }, 20000).catch(() => null);
+        if (shot && shot.jpegB64) {
+          const h = createHash('sha256').update(Buffer.from(shot.jpegB64, 'base64')).digest('hex').slice(0, 16);
+          const prev = preflightLastHash.get(hwnd);
+          preflightLastHash.set(hwnd, h);
+          evidence = { sha256_16: h, changedSinceLast: prev ? prev !== h : null, prev: prev || null };
+        }
+      }
+
+      // 人话线索（信息，不是判定）
+      const readings = [];
+      const w = r.window;
+      if (w) {
+        if (!w.valid) readings.push('① hwnd 已失效（窗口可能已关闭）');
+        if (w.visible === false) readings.push('② 窗口不可见');
+        if (w.min) readings.push('② 窗口已最小化：点击会落到别的窗口');
+        if (w.cloaked) readings.push('② 窗口被 DWM cloaked（虚拟桌面/挂起）');
+        if (w.fg === false) readings.push('② 窗口不在前台（若它被其它窗口盖住，点击可能落到盖住它的那个）');
+        if (w.moved) readings.push(`③ 窗口相对你算坐标时移动了：dx=${w.delta.dx} dy=${w.delta.dy} dw=${w.delta.dw} dh=${w.delta.dh}`);
+      }
+      for (const p of (r.points || [])) {
+        if (p.onTarget) readings.push(`④ (${p.x},${p.y}) 属于目标窗口 ✓`);
+        else if (p.inWindowRect) readings.push(`④ (${p.x},${p.y}) WindowFromPoint=${p.title || '空'}，但在目标窗口矩形内 → 疑似 WinUI/合成层（该判据对 WinUI 恒为假，属正常）`);
+        else readings.push(`④ (${p.x},${p.y}) 在目标窗口矩形之外（属于 ${p.title || '无窗口'}）→ 坐标真的错了`);
+        if (p.min) readings.push(`② (${p.x},${p.y}) 所在窗口已最小化`);
+      }
+      if (r.target) {
+        if (r.target.found) readings.push(`⑤ 目标控件「${r.target.name}」在位：${r.target.role} @ ${JSON.stringify(r.target.rect)}`);
+        else readings.push(`⑤ 目标控件「${r.target.name}」找不到（UI 可能重排/换页）`);
+      }
+      const c = r.concurrency;
+      if (c) {
+        if (c.userActive) readings.push(`⑥ 用户正在操作（idle ${c.idleMs}ms）`);
+        if (c.helperCount > 1) readings.push(`⑥ 有 ${c.helperCount} 个 helper 进程（各自可能持有虚拟设备）`);
+        readings.push(`⑥ 输入空闲 ${c.idleMs}ms · helper ${c.helperCount} 个 · 虚拟 HID 设备 ${c.hidDevices} 个`);
+      }
+      const se = r.sideEffects;
+      if (se) {
+        if (se.mouseAccelNeutralized) readings.push('⑦ 指针加速被置为 0（HID 拖拽的副作用没还原，会影响用户的鼠标手感）');
+        if (se.hidReady) readings.push(`⑦ 虚拟 HID 已就绪：${se.hidKeyboard} / ${se.hidMouse}`);
+      }
+      if (evidence) {
+        readings.push(`⑧ 截图哈希 ${evidence.sha256_16}${evidence.changedSinceLast === null ? '（首次）' : evidence.changedSinceLast ? ' · 与上次相比有变化' : ' · 与上次相同（世界没变）'}`);
+      }
+
+      return { ok: true, ...r, evidence, readings, note: '这些是交叉验证信息，不是判定：单条都可能误判，自己权衡' };
     },
   })
 

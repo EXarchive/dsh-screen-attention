@@ -341,7 +341,6 @@ static class Gdi
     }
 
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
-    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
 
     /// <summary>
     /// 抓窗口自身内容，不依赖它在屏幕上是否可见。
@@ -350,7 +349,7 @@ static class Gdi
     /// </summary>
     public static (byte[] buf, int w, int h, bool ok) PrintWindowCapture(IntPtr hwnd)
     {
-        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return (null, 0, 0, false);
+        if (hwnd == IntPtr.Zero || !Win.IsWindow(hwnd)) return (null, 0, 0, false);
         Win.RECT r;
         if (!Win.GetWindowRect(hwnd, out r)) return (null, 0, 0, false);
         int w = r.R - r.L, hh = r.B - r.T;
@@ -3910,6 +3909,165 @@ class Program
                             try { Win.SetWindowPos(target2, Win.HWND_NOTOPMOST, 0, 0, 0, 0, Win.SWP_NOMOVE | Win.SWP_NOSIZE | Win.SWP_SHOWWINDOW); } catch { }
                         }
                     }
+                }
+            case "mouse_accel":
+                {
+                    // 指针加速开关。HID 拖拽会临时置 0（相对位移才 1:1），画完必须还原；
+                    // 进程异常退出会留下"加速被关"的副作用（用户会觉得鼠标手感变了）。
+                    // 这个命令用来查询/恢复正常值。
+                    bool restore = !req.TryGetProperty("restore", out var prs) || prs.ValueKind != JsonValueKind.False;
+                    var before = Win.GetMouseAccel();
+                    if (restore)
+                    {
+                        Win.SetMouseAccel(new[] { 6, 10, 1 });   // Windows 默认：加速开、两阈值
+                        Thread.Sleep(80);
+                    }
+                    var after = Win.GetMouseAccel();
+                    return new { done = true, before, after, neutralized = after[0] == 0 && after[1] == 0 && after[2] == 0 };
+                }
+            case "preflight":
+                {
+                    // 操作前检查（8 项一次拿全）。为什么必须原子：拆成多次查询时，
+                    // 两次查询之间的状态变化正好就是"我发现不了界面变动"的根源。
+                    //
+                    // 覆盖：① hwnd 有效 ② 可见/最小化/被遮挡/cloaked ③ 位置是否变了
+                    //       ④ 坐标属于谁 ⑤ 目标控件还在不在原位 ⑥ 有没有别人在动
+                    //       ⑦ 会留下什么副作用 ⑧（证据哈希由工具层补）
+                    long hwPF = 0;
+                    if (req.TryGetProperty("hwnd", out var phwPF)) hwPF = phwPF.GetInt64();
+                    var expectRectPF = new int[4];
+                    if (req.TryGetProperty("expectRect", out var per) && per.ValueKind == JsonValueKind.Object)
+                    {
+                        expectRectPF[0] = per.TryGetProperty("x", out var pv1) ? pv1.GetInt32() : 0;
+                        expectRectPF[1] = per.TryGetProperty("y", out var pv2) ? pv2.GetInt32() : 0;
+                        expectRectPF[2] = per.TryGetProperty("w", out var pv3) ? pv3.GetInt32() : 0;
+                        expectRectPF[3] = per.TryGetProperty("h", out var pv4) ? pv4.GetInt32() : 0;
+                    }
+                    string targetPF = req.TryGetProperty("target", out var ptg) ? ptg.GetString() : null;
+
+                    object window = null;
+                    IntPtr hPF = hwPF > 0 ? new IntPtr(hwPF) : IntPtr.Zero;
+                    if (hPF != IntPtr.Zero)
+                    {
+                        bool valid = Win.IsWindow(hPF);
+                        Win.RECT rPF; Win.GetWindowRect(hPF, out rPF);
+                        int cloakedPF = 0;
+                        try { Win.DwmGetWindowAttribute(hPF, 14, out cloakedPF, sizeof(int)); } catch { }
+                        var sbPF = new StringBuilder(512); Win.GetWindowText(hPF, sbPF, 512);
+                        bool moved = false; var delta = new { dx = 0, dy = 0, dw = 0, dh = 0 };
+                        if (expectRectPF[2] > 0)
+                        {
+                            int dx = rPF.L - expectRectPF[0], dy = rPF.T - expectRectPF[1];
+                            int dw = (rPF.R - rPF.L) - expectRectPF[2], dh = (rPF.B - rPF.T) - expectRectPF[3];
+                            moved = dx != 0 || dy != 0 || dw != 0 || dh != 0;
+                            delta = new { dx, dy, dw, dh };
+                        }
+                        window = new
+                        {
+                            valid,
+                            title = sbPF.ToString(),
+                            rect = new { x = rPF.L, y = rPF.T, w = rPF.R - rPF.L, h = rPF.B - rPF.T },
+                            visible = Win.IsWindowVisible(hPF),
+                            min = Win.IsIconic(hPF),
+                            cloaked = cloakedPF != 0,
+                            fg = Win.GetForegroundWindow() == hPF,
+                            moved,
+                            delta,
+                        };
+                    }
+
+                    // ④ 每个坐标现在属于谁
+                    var pointReports = new List<object>();
+                    if (req.TryGetProperty("points", out var ppts) && ppts.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in ppts.EnumerateArray())
+                        {
+                            int px2 = el.GetProperty("x").GetInt32(), py2 = el.GetProperty("y").GetInt32();
+                            var hp = Win.WindowFromPointDeep(px2, py2);
+                            var sb2 = new StringBuilder(256);
+                            if (hp != IntPtr.Zero) Win.GetWindowText(hp, sb2, 256);
+                            // 两个判据都给：
+                            //  · onTarget（WindowFromPoint）：Win32 应用准；WinUI 会穿透到桌面（假阴性）
+                            //  · inWindowRect（矩形包含）：WinUI 准；窗口被遮挡时假阳性
+                            // 结合两者才能既挡住真误点、又不误杀 WinUI 应用。
+                            bool inRect = false;
+                            if (hPF != IntPtr.Zero)
+                            {
+                                Win.RECT rw; Win.GetWindowRect(hPF, out rw);
+                                inRect = px2 >= rw.L && px2 < rw.R && py2 >= rw.T && py2 < rw.B;
+                            }
+                            pointReports.Add(new
+                            {
+                                x = px2, y = py2,
+                                hwnd = (long)hp.ToInt64(),
+                                title = sb2.ToString(),
+                                onTarget = hPF != IntPtr.Zero && hp == hPF,
+                                inWindowRect = inRect,
+                                min = hp != IntPtr.Zero && Win.IsIconic(hp),
+                            });
+                        }
+                    }
+
+                    // ⑤ 目标控件还在不在原位
+                    object targetReport = null;
+                    if (targetPF != null && hPF != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            var items = Uia.Run(hwPF);
+                            Dictionary<string, object> hit = null;
+                            foreach (var it in items)
+                            {
+                                var t3 = it.ContainsKey("text") ? Convert.ToString(it["text"]) : "";
+                                if (t3 == targetPF) { hit = it; break; }
+                            }
+                            if (hit == null) targetReport = new { found = false, name = targetPF };
+                            else
+                            {
+                                var rc = (Dictionary<string, object>)hit["rect"];
+                                targetReport = new { found = true, name = targetPF, role = Convert.ToString(hit["role"]), rect = rc };
+                            }
+                        }
+                        catch (Exception e) { targetReport = new { found = false, error = (e.InnerException ?? e).Message }; }
+                    }
+
+                    // ⑥ 有没有别人在动 / ② 输入空闲
+                    int helperCount = 0;
+                    try { helperCount = System.Diagnostics.Process.GetProcessesByName("SaHelper").Length; } catch { }
+                    int hmDevices = 0;
+                    try
+                    {
+                        using (var root = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\ROOT\HIDCLASS"))
+                        {
+                            if (root != null) foreach (var n in root.GetSubKeyNames()) if (n.StartsWith("HM_", StringComparison.OrdinalIgnoreCase)) hmDevices++;
+                        }
+                    }
+                    catch { }
+
+                    // ⑦ 副作用：指针加速是否被改、HID 是否就绪
+                    var accelNow = Win.GetMouseAccel();
+
+                    return new
+                    {
+                        window,
+                        points = pointReports,
+                        target = targetReport,
+                        concurrency = new
+                        {
+                            idleMs = Win.IdleMs(),
+                            userActive = Win.IdleMs() < 300,
+                            helperCount,
+                            hidDevices = hmDevices,
+                        },
+                        sideEffects = new
+                        {
+                            mouseAccel = accelNow,
+                            mouseAccelNeutralized = accelNow[0] == 0 && accelNow[1] == 0 && accelNow[2] == 0,
+                            hidReady = HidVirtual.Ready,
+                            hidKeyboard = HidVirtual.KeyboardProfile,
+                            hidMouse = HidVirtual.MouseProfile,
+                        },
+                    };
                 }
             case "click_verified":
                 {
