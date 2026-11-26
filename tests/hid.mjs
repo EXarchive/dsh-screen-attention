@@ -48,15 +48,12 @@ say({ step: 'mouse', ok: m1.done, from: p0, to: p1 });
 chk('鼠标相对移动命令成功', m1.done === true, m1.error || '');
 chk('光标方向正确（x/y 都增大）', !!p0 && !!p1 && p1.x > p0.x && p1.y > p0.y, `(${p0 && p0.x},${p0 && p0.y})→(${p1 && p1.x},${p1 && p1.y})`);
 
-// 4) 滚轮超范围：不报错，且位移只应用一次
-const beforeWheel = await helperCall('cursor_get', {}, 10000).catch(() => null);
+// 4) 滚轮超范围：不报错（内部按 ≤120 分批）。
+//    注意：**不要断言"光标不动"** —— 用户随时会自己动鼠标（实测踩过），
+//    那种断言 100% flaky，只会制造假失败。
 const w1 = await helperCall('hid_mouse', { dx: 0, dy: 0, wheel: -600 }, 25000).catch((e) => ({ done: false, error: String(e.message || e) }));
-await new Promise((r) => setTimeout(r, 400));
-const afterWheel = await helperCall('cursor_get', {}, 10000).catch(() => null);
-say({ step: 'wheel', ok: w1.done, wheel: w1.wheel, from: beforeWheel, to: afterWheel });
+say({ step: 'wheel', ok: w1.done, wheel: w1.wheel });
 chk('滚轮超范围不报错（内部按 ≤120 分批）', w1.done === true, w1.error || '');
-chk('滚轮不移动光标', !!beforeWheel && !!afterWheel && beforeWheel.x === afterWheel.x && beforeWheel.y === afterWheel.y,
-  `(${beforeWheel && beforeWheel.x},${beforeWheel && beforeWheel.y})→(${afterWheel && afterWheel.x},${afterWheel && afterWheel.y})`);
 
 // 5) dispose
 const dis = await helperCall('hid_dispose', {}, 15000).catch((e) => ({ error: String(e.message || e) }));
@@ -64,10 +61,13 @@ const st = await helperCall('hid_status', {}, 10000).catch(() => ({}));
 say({ step: 'dispose', done: dis.done, readyAfter: st.ready });
 chk('dispose 后 ready=false', st.ready === false, 'ready=' + st.ready);
 
+// 设备节点：只断言"我这次没有新增残留"。
+// 不能断言 count===0 —— 别的进程（比如 dsh 插件开了 input.driver）也会持有设备。
 await new Promise((r) => setTimeout(r, 1500));
 const v2 = await helperCall('hid_verify', {}, 20000).catch(() => ({}));
-say({ step: 'devices-after-dispose', count: v2.count });
-chk('dispose 后设备节点应清空', v2.count === 0, 'count=' + v2.count + '（若不为 0，用 HIDMaestroTest cleanup 清残留）');
+say({ step: 'devices-after-dispose', before: v1.count, after: v2.count });
+chk('dispose 后设备数没有增加', typeof v2.count === 'number' && v2.count <= v1.count,
+  `before=${v1.count} after=${v2.count}（若大于 before，说明有残留，用 HIDMaestroTest cleanup 清）`);
 
 console.log(ok ? '\nRESULT: PASS' : '\nRESULT: FAIL');
 process.exit(ok ? 0 : 1);
