@@ -33,7 +33,7 @@ const HELPER_EXE =
   ].find((p) => { try { return existsSync(p) } catch { return false } })
     || join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe')
 
-const L2_TOOLS = ['saperm_press', 'saperm_click', 'saperm_scroll', 'saperm_type', 'saperm_hotkey', 'saperm_clipboard', 'saperm_activate', 'saperm_excel', 'saperm_fill', 'saperm_act', 'saperm_say', 'saperm_overlay', 'saperm_topmost', 'saperm_hid']
+const L2_TOOLS = ['saperm_press', 'saperm_click', 'saperm_scroll', 'saperm_type', 'saperm_hotkey', 'saperm_clipboard', 'saperm_activate', 'saperm_excel', 'saperm_fill', 'saperm_act', 'saperm_say', 'saperm_overlay', 'saperm_topmost', 'saperm_hid', 'saperm_stroke']
 const L3_TOOLS = ['saperm_drag', 'saperm_doubleclick']
 const INPUT_TOOLS = [...L2_TOOLS, ...L3_TOOLS]
 
@@ -4410,6 +4410,45 @@ export function apply(ctx) {
       } catch (e) {
         return { error: String((e && e.message) || e), items: [] }
       }
+    },
+  })
+
+  register({
+    name: 'saperm_stroke',
+    description: '按点数组画一条连续轨迹（折线逼近曲线）—— 用于画图这类必须用真实轨迹的应用，画 G 谱号、签名、曲线都靠它。points 是屏幕坐标数组 [{x,y},...]，一次按下→逐点移动→抬起。会先校验起点真的落在 windowTitle 指定的窗口上，不符直接报错不动作。L2 注入。',
+    parameters: {
+      type: 'object',
+      properties: {
+        points: { type: 'array', description: '屏幕坐标点数组 [{x,y},...]，至少 2 个', items: { type: 'object', properties: { x: { type: 'integer' }, y: { type: 'integer' } }, required: ['x', 'y'] } },
+        windowTitle: { type: 'string', description: '期望目标窗口标题子串；给了就校验起点归属，不符报错不动作' },
+        gapMs: { type: 'integer', description: '每点间隔毫秒（默认 6，越小越快越像一笔）' },
+      },
+      required: ['points'],
+    },
+    execute: async (args) => {
+      const pts = Array.isArray(args.points) ? args.points.filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y)) : [];
+      if (pts.length < 2) return { ok: false, reason: 'bad-args', error: 'points 至少 2 个', hint: '给 [{x,y},{x,y},...]' };
+      // 找目标窗口（给了标题才校验）
+      let hwnd = 0;
+      if (args.windowTitle) {
+        const w = await helperCall('windows', {}, 10000).catch(() => null);
+        const hit = ((w && w.windows) || []).filter((x) => String(x.title || '').includes(args.windowTitle) && !x.min)
+          .sort((a, b) => (Number(!!b.fg) - Number(!!a.fg)) || (b.w * b.h - a.w * a.h))[0];
+        if (!hit) return { ok: false, reason: 'window-not-found', windowTitle: args.windowTitle, hint: 'saperm_window({action:"list"}) 看可用窗口' };
+        hwnd = hit.hwnd;
+      }
+      // 起点归属校验（坐标不可信时这里会拦住）
+      const pw = await helperCall('point_window', { x: pts[0].x, y: pts[0].y }, 10000).catch(() => null);
+      const onWindow = pw && pw.ok ? { hwnd: pw.hwnd, title: String(pw.title || '').slice(0, 40), min: pw.min === true } : null;
+      if (onWindow && onWindow.min) {
+        return { ok: false, reason: 'target-minimized', error: `起点所属窗口『${onWindow.title}』已最小化`, onWindow };
+      }
+      if (args.windowTitle && onWindow && !onWindow.title.includes(args.windowTitle)) {
+        return { ok: false, reason: 'wrong-window', error: `起点属于『${onWindow.title}』，不是『${args.windowTitle}』`, onWindow, hint: '这个坐标现在不属于目标窗口：窗口可能被遮挡/移走，或该应用是 WinUI（坐标体系与 Win32 不同）' };
+      }
+      const r = await helperCall('stroke', { hwnd, points: pts, gapMs: clampInt(args.gapMs, 6, 1, 200) }, 180000)
+        .catch((e) => ({ done: false, error: String((e && e.message) || e) }));
+      return { ok: !!(r && r.done), via: 'stroke', points: pts.length, ...r, onWindow };
     },
   })
 

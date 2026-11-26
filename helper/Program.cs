@@ -3699,6 +3699,105 @@ class Program
                     Win.MouseMove(req.GetProperty("x").GetInt32(), req.GetProperty("y").GetInt32());
                     return new { done = true };
                 }
+            case "drag_safe":
+                {
+                    // 原子拖拽：把"确保窗口就绪 → 校验起点归属 → 拖 → 校验结果"放在一次命令里。
+                    // 为什么必须原子：拆成多次调用时，中间任何一次焦点切换/最小化都会让后续步骤
+                    // 静默落到别的窗口上（实战踩过：画图被最小化，整组拖拽落在 DSH，done 一直是 true）。
+                    GuardInject();
+                    long hwndS = req.TryGetProperty("hwnd", out var phs) ? phs.GetInt64() : 0;
+                    int sx1 = req.GetProperty("x1").GetInt32(), sy1 = req.GetProperty("y1").GetInt32();
+                    int sx2 = req.GetProperty("x2").GetInt32(), sy2 = req.GetProperty("y2").GetInt32();
+                    bool hidS = req.TryGetProperty("hid", out var phid2) && phid2.ValueKind == JsonValueKind.True;
+                    int durS = req.TryGetProperty("durationMs", out var dms) ? dms.GetInt32() : 400;
+                    var steps2 = Math.Max(1, durS / 10);
+                    var report = new List<string>();
+                    IntPtr target = hwndS > 0 ? new IntPtr(hwndS) : IntPtr.Zero;
+                    bool wasTopmost = false;
+
+                    try
+                    {
+                        if (target != IntPtr.Zero)
+                        {
+                            if (Win.IsIconic(target)) { Win.ShowWindow(target, 9 /*SW_RESTORE*/); Thread.Sleep(400); report.Add("restored"); }
+                            Win.SetForegroundWindow(target); Thread.Sleep(200);
+                            Win.SetWindowPos(target, Win.HWND_TOPMOST, 0, 0, 0, 0, Win.SWP_NOMOVE | Win.SWP_NOSIZE | Win.SWP_SHOWWINDOW);
+                            wasTopmost = true; report.Add("topmost");
+                            Thread.Sleep(150);
+                        }
+
+                        // 校验起点归属
+                        var hAt = Win.WindowFromPointDeep(sx1, sy1);
+                        var titleAt = "";
+                        if (hAt != IntPtr.Zero) { var sb = new StringBuilder(256); Win.GetWindowText(hAt, sb, 256); titleAt = sb.ToString(); }
+                        if (target != IntPtr.Zero && hAt != target)
+                        {
+                            return new
+                            {
+                                done = false, reason = "wrong-window-at-start", report,
+                                startWindow = new { hwnd = (long)hAt.ToInt64(), title = titleAt },
+                                expectHwnd = hwndS,
+                                error = $"起点落在『{titleAt}』而不是目标窗口（可能被遮挡/移走/最小化）",
+                            };
+                        }
+
+                        var accel = hidS ? Win.GetMouseAccel() : null;
+                        if (hidS && HidVirtual.Ready)
+                        {
+                            try
+                            {
+                                Win.SetMouseAccel(new[] { 0, 0, 0 });   // 关加速：相对位移才 1:1
+                                Thread.Sleep(60);
+                                Win.MouseMove(sx1, sy1); Thread.Sleep(50);
+                                HidVirtual.SubmitMouse(0, 0, 1); Thread.Sleep(25);
+                                Win.GetCursorPos(out var cur2);
+                                for (int i = 1; i <= steps2; i++)
+                                {
+                                    int tx = sx1 + (sx2 - sx1) * i / steps2, ty = sy1 + (sy2 - sy1) * i / steps2;
+                                    int dx = tx - cur2.X, dy = ty - cur2.Y;
+                                    if (dx != 0 || dy != 0) HidVirtual.SubmitMouse(dx, dy, 1);
+                                    Thread.Sleep(8);
+                                    Win.GetCursorPos(out cur2);
+                                }
+                                Thread.Sleep(20);
+                                HidVirtual.SubmitMouse(0, 0, 0);
+                                report.Add("hid-drag");
+                            }
+                            finally { try { Win.SetMouseAccel(accel); } catch { } }
+                        }
+                        else
+                        {
+                            Win.MouseMove(sx1, sy1); Thread.Sleep(30);
+                            Win.MouseDown(0x0002);
+                            for (int i = 1; i <= steps2; i++)
+                            {
+                                Win.MouseMove(sx1 + (sx2 - sx1) * i / steps2, sy1 + (sy2 - sy1) * i / steps2);
+                                Thread.Sleep(10);
+                            }
+                            Win.MouseUp(0x0004);
+                            report.Add("sendinput-drag");
+                        }
+
+                        // 结果校验：拖完起点/终点还是目标窗口吗
+                        var hEnd = Win.WindowFromPointDeep(sx2, sy2);
+                        Thread.Sleep(120);
+                        Win.GetCursorPos(out var curEnd);
+                        return new
+                        {
+                            done = true, mode = hidS && HidVirtual.Ready ? "hid" : "sendinput",
+                            report, steps = steps2,
+                            endWindow = hEnd == target ? "target" : "OTHER",
+                            cursor = new { x = curEnd.X, y = curEnd.Y },
+                        };
+                    }
+                    finally
+                    {
+                        if (wasTopmost && target != IntPtr.Zero)
+                        {
+                            try { Win.SetWindowPos(target, Win.HWND_NOTOPMOST, 0, 0, 0, 0, Win.SWP_NOMOVE | Win.SWP_NOSIZE | Win.SWP_SHOWWINDOW); } catch { }
+                        }
+                    }
+                }
             case "drag":
                 {
                     GuardInject();
@@ -3756,6 +3855,144 @@ class Program
                     }
                     Win.MouseUp(0x0004); // 左键释放
                     return new { done = true, mode = useHid ? "sendinput-fallback" : "sendinput" };
+                }
+            case "stroke":
+                {
+                    // 按点数组画一条连续轨迹（折线逼近曲线）。
+                    // 为什么需要：画图的形状工具画不出 G 谱号这类曲线；铅笔工具要真实轨迹，
+                    // 而 HID 相对位移受指针加速影响。这里用 SendInput 的绝对移动（精确、会生成
+                    // mousemove）+ 鼠标按住，逐点逼近目标曲线。
+                    GuardInject();
+                    long hwndSt = req.TryGetProperty("hwnd", out var phs2) ? phs2.GetInt64() : 0;
+                    var pts = new List<(int x, int y)>();
+                    foreach (var el in req.GetProperty("points").EnumerateArray())
+                    {
+                        pts.Add((el.GetProperty("x").GetInt32(), el.GetProperty("y").GetInt32()));
+                    }
+                    if (pts.Count < 2) return new { done = false, error = "need-at-least-2-points", count = pts.Count };
+                    int gapSt = req.TryGetProperty("gapMs", out var pgs) ? pgs.GetInt32() : 6;
+                    var target2 = hwndSt > 0 ? new IntPtr(hwndSt) : IntPtr.Zero;
+                    bool topSt = false;
+                    try
+                    {
+                        if (target2 != IntPtr.Zero)
+                        {
+                            if (Win.IsIconic(target2)) { Win.ShowWindow(target2, 9); Thread.Sleep(350); }
+                            Win.SetForegroundWindow(target2); Thread.Sleep(150);
+                            Win.SetWindowPos(target2, Win.HWND_TOPMOST, 0, 0, 0, 0, Win.SWP_NOMOVE | Win.SWP_NOSIZE | Win.SWP_SHOWWINDOW);
+                            topSt = true; Thread.Sleep(120);
+                        }
+                        // 起点归属校验
+                        var hAtS = Win.WindowFromPointDeep(pts[0].x, pts[0].y);
+                        if (target2 != IntPtr.Zero && hAtS != target2)
+                        {
+                            var sbO = new StringBuilder(256);
+                            if (hAtS != IntPtr.Zero) Win.GetWindowText(hAtS, sbO, 256);
+                            return new { done = false, reason = "wrong-window-at-start", startTitle = sbO.ToString(), error = "起点不在目标窗口上" };
+                        }
+                        Win.MouseMove(pts[0].x, pts[0].y); Thread.Sleep(35);
+                        Win.MouseDown(0x0002);
+                        Thread.Sleep(20);
+                        foreach (var p in pts.Skip(1))
+                        {
+                            Win.MouseMove(p.x, p.y);
+                            Thread.Sleep(gapSt);
+                        }
+                        Thread.Sleep(25);
+                        Win.MouseUp(0x0004);
+                        Win.GetCursorPos(out var endP);
+                        return new { done = true, points = pts.Count, gapMs = gapSt, end = new { x = endP.X, y = endP.Y } };
+                    }
+                    finally
+                    {
+                        if (topSt && target2 != IntPtr.Zero)
+                        {
+                            try { Win.SetWindowPos(target2, Win.HWND_NOTOPMOST, 0, 0, 0, 0, Win.SWP_NOMOVE | Win.SWP_NOSIZE | Win.SWP_SHOWWINDOW); } catch { }
+                        }
+                    }
+                }
+            case "click_verified":
+                {
+                    // 根治版"点按钮"：每次尝试都**重新拿 UIA 坐标**（窗口会动，缓存坐标必错），
+                    // 点之前校验坐标归属，点之后验证窗口状态真的变了（expectContains），
+                    // 不满足就重试。之前那套"拿一次坐标→点→done:true"就是这个坑的来源：
+                    // 窗口一动，点击静默落到别处，工具没切换而调用方以为成功了。
+                    GuardInject();
+                    long hwndCV = req.GetProperty("hwnd").GetInt64();
+                    string nameCV = req.GetProperty("name").GetString();
+                    string roleCV = req.TryGetProperty("role", out var prc) ? prc.GetString() : null;
+                    string expectCV = req.TryGetProperty("expectContains", out var pec) ? pec.GetString() : null;
+                    int maxTry = req.TryGetProperty("maxAttempts", out var pma) ? Math.Max(1, Math.Min(6, pma.GetInt32())) : 3;
+                    var tr = new List<object>();
+                    var ih2 = new IntPtr(hwndCV);
+                    if (Win.IsIconic(ih2)) { Win.ShowWindow(ih2, 9); Thread.Sleep(350); }
+                    Win.SetForegroundWindow(ih2); Thread.Sleep(150);
+                    // 关键：必须置顶。DSH 主窗口是 2582×1550 覆盖全屏，光有前台焦点不够——
+                    // 实测铅笔按钮坐标 (622,314) 的归属窗口是 "DeepSeek Harness"，
+                    // 点多少次都落在 DSH 上，而 done 一直是 true。
+                    Win.SetWindowPos(ih2, Win.HWND_TOPMOST, 0, 0, 0, 0, Win.SWP_NOMOVE | Win.SWP_NOSIZE | Win.SWP_SHOWWINDOW);
+                    Thread.Sleep(220);
+
+                    for (int attempt = 1; attempt <= maxTry; attempt++)
+                    {
+                        List<Dictionary<string, object>> items;
+                        try { items = Uia.Run(hwndCV); } catch { items = new List<Dictionary<string, object>>(); }
+                        Dictionary<string, object> el = null;
+                        foreach (var it in items)
+                        {
+                            var t = it.ContainsKey("text") ? Convert.ToString(it["text"]) : "";
+                            var r = it.ContainsKey("role") ? Convert.ToString(it["role"]) : "";
+                            if (t == nameCV && (roleCV == null || r == roleCV)) { el = it; break; }
+                        }
+                        if (el == null)
+                        {
+                            tr.Add(new { attempt, why = "element-not-found" });
+                            Thread.Sleep(350); continue;
+                        }
+                        var rect = (Dictionary<string, object>)el["rect"];
+                        int cxx = Convert.ToInt32(rect["x"]) + Convert.ToInt32(rect["w"]) / 2;
+                        int cyy = Convert.ToInt32(rect["y"]) + Convert.ToInt32(rect["h"]) / 2;
+                        var hAtC = Win.WindowFromPointDeep(cxx, cyy);
+                        if (hAtC != ih2)
+                        {
+                            var sbW = new StringBuilder(256);
+                            if (hAtC != IntPtr.Zero) Win.GetWindowText(hAtC, sbW, 256);
+                            tr.Add(new { attempt, why = "point-not-on-target", at = new { x = cxx, y = cyy }, gotTitle = sbW.ToString() });
+                            Thread.Sleep(300); continue;
+                        }
+                        Win.MouseMove(cxx, cyy); Thread.Sleep(35);
+                        Win.MouseButton(0x0002, 0x0004, 1, 40);
+                        Thread.Sleep(420);
+                        if (expectCV != null)
+                        {
+                            List<Dictionary<string, object>> items2;
+                            try { items2 = Uia.Run(hwndCV); } catch { items2 = new List<Dictionary<string, object>>(); }
+                            bool hit = false;
+                            foreach (var it in items2)
+                            {
+                                var t2 = it.ContainsKey("text") ? Convert.ToString(it["text"]) : "";
+                                if (t2 != null && t2.Contains(expectCV)) { hit = true; break; }
+                            }
+                            tr.Add(new { attempt, clicked = new { x = cxx, y = cyy }, verified = hit });
+                            if (hit) return new { done = true, attempts = attempt, clicked = new { x = cxx, y = cyy }, verifiedBy = expectCV, trace = tr };
+                            Thread.Sleep(250); continue;
+                        }
+                        return new { done = true, attempts = attempt, clicked = new { x = cxx, y = cyy }, trace = tr };
+                    }
+                    return new { done = false, error = "click-verified-failed", name = nameCV, expect = expectCV, trace = tr };
+                }
+            case "window_move":
+                {
+                    long mh = req.GetProperty("hwnd").GetInt64();
+                    int mx = req.GetProperty("x").GetInt32(), my = req.GetProperty("y").GetInt32();
+                    int mw = req.TryGetProperty("w", out var pmw) ? pmw.GetInt32() : 0;
+                    int mhh = req.TryGetProperty("h", out var pmh) ? pmh.GetInt32() : 0;
+                    var ih = new IntPtr(mh);
+                    if (Win.IsIconic(ih)) { Win.ShowWindow(ih, 9); Thread.Sleep(350); }
+                    bool okMove = Win.SetWindowPos(ih, Win.HWND_NOTOPMOST, mx, my, mw, mhh, Win.SWP_NOACTIVATE | Win.SWP_SHOWWINDOW);
+                    Thread.Sleep(220);
+                    Win.RECT r2; Win.GetWindowRect(ih, out r2);
+                    return new { done = okMove, rect = new { x = r2.L, y = r2.T, w = r2.R - r2.L, h = r2.B - r2.T } };
                 }
             case "topmost":
                 {
