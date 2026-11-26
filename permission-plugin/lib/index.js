@@ -4514,19 +4514,35 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_stroke',
-    description: '按点数组画一条连续轨迹（折线逼近曲线）—— 用于画图这类必须用真实轨迹的应用，画 G 谱号、签名、曲线都靠它。points 是屏幕坐标数组 [{x,y},...]，一次按下→逐点移动→抬起。会先校验起点真的落在 windowTitle 指定的窗口上，不符直接报错不动作。L2 注入。',
+    description: '按点画轨迹。**两种模式**：points（单笔，一条连续线）/ paths（多笔，每条一次按下-抬起）。画骨架被交叉点切成多段的图形（如 G 谱号）必须用 paths——单笔会在段与段之间拉出跨越整图的直线。配合 saperm_canvas({action:"trace"}) 的输出直接用。会先校验起点在 windowTitle 指定窗口矩形内。L2 注入。',
     parameters: {
       type: 'object',
       properties: {
-        points: { type: 'array', description: '屏幕坐标点数组 [{x,y},...]，至少 2 个', items: { type: 'object', properties: { x: { type: 'integer' }, y: { type: 'integer' } }, required: ['x', 'y'] } },
+        points: { type: 'array', description: '单笔模式：屏幕坐标点数组 [{x,y},...]', items: { type: 'object', properties: { x: { type: 'integer' }, y: { type: 'integer' } } } },
+        paths: { type: 'array', description: '多笔模式：[[{x,y},...], [{x,y},...]]', items: { type: 'array', items: { type: 'object', properties: { x: { type: 'integer' }, y: { type: 'integer' } } } } },
         windowTitle: { type: 'string', description: '期望目标窗口标题子串；给了就校验起点归属，不符报错不动作' },
         gapMs: { type: 'integer', description: '每点间隔毫秒（默认 6，越小越快越像一笔）' },
       },
-      required: ['points'],
     },
     execute: async (args) => {
+      // 多笔模式：每条路径独立按下-抬起（骨架分叉必须这样画）
+      if (Array.isArray(args.paths) && args.paths.length) {
+        const paths = args.paths.map((p) => (Array.isArray(p) ? p.filter((q) => q && Number.isFinite(q.x) && Number.isFinite(q.y)) : [])).filter((p) => p.length >= 2);
+        if (!paths.length) return { ok: false, reason: 'bad-args', error: 'paths 每条至少 2 个点' };
+        let hwndP = 0;
+        if (args.windowTitle) {
+          const wP = await helperCall('windows', {}, 10000).catch(() => null);
+          const hitP = ((wP && wP.windows) || []).filter((x) => String(x.title || '').includes(args.windowTitle) && !x.min)
+            .sort((a, b) => (Number(!!b.fg) - Number(!!a.fg)) || (b.w * b.h - a.w * a.h))[0];
+          if (!hitP) return { ok: false, reason: 'window-not-found', windowTitle: args.windowTitle };
+          hwndP = hitP.hwnd;
+        }
+        const rP = await helperCall('stroke_paths', { hwnd: hwndP, paths, gapMs: clampInt(args.gapMs, 4, 1, 200) }, 300000)
+          .catch((e) => ({ done: false, error: String((e && e.message) || e) }));
+        return { ok: !!(rP && rP.done), via: 'stroke_paths', pathCount: paths.length, ...rP };
+      }
       const pts = Array.isArray(args.points) ? args.points.filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y)) : [];
-      if (pts.length < 2) return { ok: false, reason: 'bad-args', error: 'points 至少 2 个', hint: '给 [{x,y},{x,y},...]' };
+      if (pts.length < 2) return { ok: false, reason: 'bad-args', error: 'points 至少 2 个', hint: '单笔用 points，多笔用 paths' };
       // 找目标窗口（给了标题才校验）
       let hwnd = 0;
       if (args.windowTitle) {
@@ -4551,6 +4567,63 @@ export function apply(ctx) {
       const r = await helperCall('stroke', { hwnd, points: pts, gapMs: clampInt(args.gapMs, 6, 1, 200) }, 180000)
         .catch((e) => ({ done: false, error: String((e && e.message) || e) }));
       return { ok: !!(r && r.done), via: 'stroke', points: pts.length, ...r, onWindow };
+    },
+  })
+
+  register({
+    name: 'saperm_canvas',
+    description: '画布/位图能力（**底层能力收敛入口，日常操作不用**）：action=info（画布 rect + 当前工具）/ scan（按行扫描墨迹段，看清图形结构：同一行有几条线、各在哪）/ trace（位图 → 多路径笔路，含三源交叉验证 warnings）。只有画复杂图形才走这条链：info 确认画布 → scan 看结构 → trace 提笔路 → saperm_stroke({paths}) 画。scan/trace 的 x/y/w/h 是**窗口内坐标**；trace 的 scale/offset 负责摆位置（坐标换算工具做，不用自己算 DPI）。L0 观察',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', description: 'info（画布信息）/ scan（像素扫描）/ trace（提取笔路）' },
+        hwnd: { type: 'integer', description: '目标窗口' },
+        x: { type: 'integer', description: 'scan/trace 用：区域左上 x（窗口内）' },
+        y: { type: 'integer', description: 'scan/trace 用：区域左上 y（窗口内）' },
+        w: { type: 'integer', description: 'scan/trace 用：区域宽' },
+        h: { type: 'integer', description: 'scan/trace 用：区域高' },
+        step: { type: 'integer', description: 'scan 用：每隔几行扫一次（默认 8）' },
+        threshold: { type: 'integer', description: '亮度阈值（默认 128）' },
+        stride: { type: 'integer', description: 'trace 用：路径降采样步长（默认 3）' },
+        scale: { type: 'number', description: 'trace 用：缩放倍数（默认 1）' },
+        offsetX: { type: 'integer', description: 'trace 用：输出 X 偏移' },
+        offsetY: { type: 'integer', description: 'trace 用：输出 Y 偏移' },
+      },
+      required: ['action'],
+    },
+    execute: async (args) => {
+      const action = String(args.action || 'info').toLowerCase()
+      if (action === 'info') {
+        const hwnd = Number(args.hwnd) || 0
+        if (!hwnd) return { ok: false, reason: 'bad-args', error: 'info 需要 hwnd' }
+        const u = await helperCall('uia', { hwnd }, 30000).catch(() => null)
+        const canvas = ((u && u.items) || []).find((x) => String(x.text || '').startsWith('在画布上使用'))
+        if (!canvas) return { ok: false, reason: 'canvas-not-found', hint: '窗口可能最小化，或当前应用不是画布类' }
+        const tool = String(canvas.text).replace('在画布上使用', '').replace('工具', '').trim()
+        // 可选：给逻辑尺寸就能算缩放比 k（屏幕像素 / 逻辑像素）
+        if (Number.isFinite(args.logicalW) && args.logicalW > 0) {
+          const k = canvas.rect.w / args.logicalW
+          return { ok: true, action, canvas: canvas.rect, tool, logicalW: args.logicalW, k: Math.round(k * 10000) / 10000, note: 'screen = canvas.rect + logical * k' }
+        }
+        return { ok: true, action, canvas: canvas.rect, tool }
+      }
+      if (action === 'scan') {
+        return helperCall('bitmap_scan', {
+          hwnd: args.hwnd, x: args.x, y: args.y, w: args.w, h: args.h,
+          step: clampInt(args.step, 8, 1, 100), threshold: clampInt(args.threshold, 128, 1, 255),
+        }, 60000).catch((e) => ({ ok: false, error: String((e && e.message) || e) }))
+      }
+      if (action === 'trace') {
+        return helperCall('trace_bitmap', {
+          hwnd: args.hwnd, x: args.x, y: args.y, w: args.w, h: args.h,
+          threshold: clampInt(args.threshold, 128, 1, 255),
+          stride: clampInt(args.stride, 3, 1, 50),
+          scale: Number.isFinite(args.scale) ? args.scale : 1,
+          offsetX: clampInt(args.offsetX, 0, -20000, 20000),
+          offsetY: clampInt(args.offsetY, 0, -20000, 20000),
+        }, 120000).catch((e) => ({ ok: false, error: String((e && e.message) || e) }))
+      }
+      return { ok: false, reason: 'bad-args', error: 'action 只能是 info / scan / trace' }
     },
   })
 
