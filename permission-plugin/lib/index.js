@@ -2147,7 +2147,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_glance',
-    description: '全屏大图（glance 快速语义，默认最大宽 1260 = 42×30，约 560 token）：返回图片文件路径+全屏 rect+token 估算。配合 saperm_view(小区域) 构成多尺度对应：小图 rect 是大图的子区域。观察类，无需审批',
+    description: '【优先用 saperm_look｜本工具兼容保留】全屏大图（glance 快速语义，默认最大宽 1260 = 42×30，约 560 token）：返回图片文件路径+全屏 rect+token 估算。配合 saperm_view(小区域) 构成多尺度对应：小图 rect 是大图的子区域。观察类，无需审批',
     parameters: {
       type: 'object',
       properties: {
@@ -2910,7 +2910,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_recognize',
-    description: '统一识别：一次返回文字+坐标（PaddleOCR）与控件元素+坐标（UIA 前台窗口）。观察类，无需审批',
+    description: '【优先用 saperm_look｜本工具兼容保留】统一识别：一次返回文字+坐标（PaddleOCR）与控件元素+坐标（UIA 前台窗口）。观察类，无需审批',
     parameters: {
       type: 'object',
       properties: {
@@ -3002,7 +3002,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_see',
-    description: '看一次（统一入口，替代 scan/detect/scene/ocr_file）：一张图同时出【文字+坐标】【物体】【场景】【运动变化】，默认自动开浮窗并写讲解字幕，可强制推送到会话。默认看前台窗口（快 3~10 倍），full=true 全屏，path=对图片文件识别。L0 观察',
+    description: '【优先用 saperm_look｜本工具兼容保留】看一次（替代 scan/detect/scene/ocr_file）：一张图同时出【文字+坐标】【物体】【场景】【运动变化】，默认自动开浮窗并写讲解字幕，可强制推送到会话。默认看前台窗口（快 3~10 倍），full=true 全屏，path=对图片文件识别。L0 观察',
     parameters: {
       type: 'object',
       properties: {
@@ -3841,7 +3841,7 @@ export function apply(ctx) {
   }
   register({
     name: 'saperm_vlm',
-    description: '本地视觉理解（VLM 生成）：直接问画面里有什么，返回一段描述。**实测约 10 秒/次**（qwen3-vl:4b 会先输出 thinking；换 qwen2.5vl:7b 且 prompt 短时可到 1–3 秒），显存占用明显。只有需要“描述/判断/布局”这类语义时才用；只想读文字或找元素请用 saperm_recognize（OCR+UIA，约 1.5 秒）。面板 turbo 或关掉 localModel.vision 时本工具会被跳过。L0 观察',
+    description: '【优先用 saperm_look｜本工具兼容保留】本地视觉理解（VLM 生成）：直接问画面里有什么，返回一段描述。**实测约 10 秒/次**（qwen3-vl:4b 会先输出 thinking；换 qwen2.5vl:7b 且 prompt 短时可到 1–3 秒），显存占用明显。只有需要“描述/判断/布局”这类语义时才用；只想读文字或找元素请用 saperm_recognize（OCR+UIA，约 1.5 秒）。面板 turbo 或关掉 localModel.vision 时本工具会被跳过。L0 观察',
     parameters: {
       type: 'object',
       properties: {
@@ -4038,7 +4038,7 @@ export function apply(ctx) {
   // 串起 view/scan + saperm_vlm + overlay_set，调用方不必手动拼三步。
   register({
     name: 'saperm_look',
-    description: '看一次（**统一入口**，替代分散的 glance/recognize/vlm）：mode=peek（只截一帧，<0.3s）/ read（本地 OCR+元素，约 2s、免费）/ understand（VLM 理解画面，约 10s、吃显存）/ auto（默认，按成本梯度自己选）。auto 规则：问到"描述/判断/布局/在干什么"这类语义才升 understand；明确问文字就只 read；什么都没说先 read，读不出东西才升。turbo 或关掉本地模型时永不升 understand。返回里带 tier/why/ms 说明它选了哪档、为什么。L0 观察',
+    description: '看一次（**统一入口**，替代分散的 glance/recognize/vlm/see）：mode=peek（只截一帧，<0.3s）/ read（本地 OCR+元素，约 2s、免费）/ understand（VLM 理解画面，约 10s、吃显存）/ auto（默认，按成本梯度自己选）。auto 规则：问到"描述/判断/布局/在干什么"这类语义才升 understand；明确问文字就只 read；什么都没说先 read，读不出东西才升。turbo 或关掉本地模型时永不升 understand。返回里带 tier/why/ms 说明它选了哪档、为什么。**只有这三个场景用别的工具**：要按 hwnd 抓后台窗口 → saperm_window；要裁剪/放大某块 → saperm_view；要零副作用纯识图（不推浮窗不改状态）→ saperm_vision。L0 观察',
     parameters: {
       type: 'object',
       properties: {
