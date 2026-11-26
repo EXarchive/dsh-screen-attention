@@ -1226,6 +1226,28 @@ export function apply(ctx) {
   // armIdleShutdown 的空闲退出永远不会触发（helper + 模型常驻不回收）。
   acquireHelper()
   releaseHelper()
+
+  // ---- 状态服务：保证它在跑，浏览器那半（lib/client.js）才嵌得到面板 ----
+  // 幂等：先探 /api/ping，已有实例就不重复拉起；脚本自己也会探一次（双保险）。
+  // 用独立进程而不是本进程 listen：面板崩了不会带崩插件，插件重启也不会把面板顶掉。
+  try {
+    const statusScript = join(dirname(fileURLToPath(import.meta.url)), 'status-server.mjs')
+    const spawnStatus = () => {
+      try {
+        const p = spawn(process.execPath, [statusScript, '--no-open'], {
+          detached: true,
+          stdio: 'ignore',
+          env: { ...process.env, SA_STATUS_NO_OPEN: '1' },
+        })
+        p.unref()
+      } catch (e) { console.warn('[sa-perm] 状态服务拉起失败：' + ((e && e.message) || e)) }
+    }
+    setTimeout(() => {
+      fetch('http://127.0.0.1:9334/api/ping', { signal: AbortSignal.timeout(1200) })
+        .then((r) => { if (!r.ok) spawnStatus() })
+        .catch(() => spawnStatus())
+    }, 1800).unref?.()
+  } catch (e) { console.warn('[sa-perm] 状态服务初始化跳过：' + ((e && e.message) || e)) }
   ctx.effect(() => () => {
     try { stopNarrate(false) } catch {}
     try { stopStream() } catch {}
@@ -1379,6 +1401,9 @@ export function apply(ctx) {
             ms: Date.now() - t0,
             err: v && v.error ? v.error : null,
           })
+          // 直接 return {ok:false} 的工具也要带 tool 标识——
+          // 以前只有抛异常的路径会补，导致调用方分不清是哪个工具失败。
+          if (v && typeof v === 'object' && v.ok === false && !v.tool) v.tool = def.name
           return v
         } catch (e) {
           // 统一失败形状：以前"失败"有四种样子（抛异常 15 个 / ok:false 7 个 /
@@ -4213,6 +4238,7 @@ export function apply(ctx) {
         w: { type: 'integer', description: 'scan/trace 用：区域宽' },
         h: { type: 'integer', description: 'scan/trace 用：区域高' },
         step: { type: 'integer', description: 'scan 用：每隔几行扫一次（默认 8）' },
+        logicalW: { type: 'integer', description: 'info 用：画布的逻辑宽度（如画图 1536）。给就会返回缩放比 k = 屏幕宽/逻辑宽，screen = rect + logical × k（**手算 DPI 是错的，用这个**）' },
         threshold: { type: 'integer', description: '亮度阈值（默认 128）' },
         stride: { type: 'integer', description: 'trace 用：路径降采样步长（默认 3）' },
         scale: { type: 'number', description: 'trace 用：缩放倍数（默认 1）' },

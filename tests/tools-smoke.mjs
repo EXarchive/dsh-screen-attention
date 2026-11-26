@@ -41,6 +41,8 @@ const readOnly = [
   ['saperm_sheet', { frames: 1, maxW: 480 }],
   ['saperm_calibrate', { frames: 1, force: true }],   // 只采 1 帧，几秒内返回
   ['saperm_hid', { action: 'status' }],                // 只读状态，不建/不销毁设备
+  ['saperm_canvas', { action: 'info', hwnd: 0 }],       // 无 hwnd → 应返回 bad-args，不炸
+  ['saperm_preflight', { hwnd: 0 }],                    // hwnd=0 → 仍应返回结构（window 为 null）
 ];
 
 for (const [name, args] of readOnly) {
@@ -57,6 +59,7 @@ const shouldFail = [
   ['saperm_topmost', {}],        // 缺 hwnd
   ['saperm_excel', {}],          // 缺 action
   ['saperm_fill', {}],           // 缺 action
+  ['saperm_stroke', {}],         // 既没 points 也没 paths → bad-args，不真的画
 ];
 
 for (const [name, args] of shouldFail) {
