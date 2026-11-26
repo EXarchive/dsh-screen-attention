@@ -40,6 +40,7 @@ const readOnly = [
   ['saperm_audio', { ms: 150 }],
   ['saperm_sheet', { frames: 1, maxW: 480 }],
   ['saperm_calibrate', { frames: 1, force: true }],   // 只采 1 帧，几秒内返回
+  ['saperm_hid', { action: 'status' }],                // 只读状态，不建/不销毁设备
 ];
 
 for (const [name, args] of readOnly) {

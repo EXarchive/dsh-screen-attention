@@ -31,7 +31,7 @@ const HELPER_EXE =
   ].find((p) => { try { return existsSync(p) } catch { return false } })
     || join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe')
 
-const L2_TOOLS = ['saperm_press', 'saperm_click', 'saperm_scroll', 'saperm_type', 'saperm_hotkey', 'saperm_clipboard', 'saperm_activate', 'saperm_excel', 'saperm_fill', 'saperm_act', 'saperm_say', 'saperm_overlay', 'saperm_topmost']
+const L2_TOOLS = ['saperm_press', 'saperm_click', 'saperm_scroll', 'saperm_type', 'saperm_hotkey', 'saperm_clipboard', 'saperm_activate', 'saperm_excel', 'saperm_fill', 'saperm_act', 'saperm_say', 'saperm_overlay', 'saperm_topmost', 'saperm_hid']
 const L3_TOOLS = ['saperm_drag', 'saperm_doubleclick']
 const INPUT_TOOLS = [...L2_TOOLS, ...L3_TOOLS]
 
@@ -76,6 +76,9 @@ let visionStream = null
 let lastVisionStats = null
 // 收件箱（插件 → AI 的持久通道；inject 落空时消息不丢）
 let inboxStore = null
+// 虚拟 HID 键鼠（HIDMaestro UMDF2 驱动）是否就绪。必须模块级声明：
+// ES module 是严格模式，给未声明变量赋值会直接抛 ReferenceError。
+let hidReady = false
 // 后台网页渲染用的隔离 profile：绝不挂到用户真实 Edge/Chrome profile 上（铁律 2026-11-15）
 const WEB_ISO_DIR = join(PACKAGE_ROOT, '..', 'out', 'web-iso')
 // browser.mjs 读这个变量决定 user-data-dir；用插件目录而不是 TEMP，重启后登录态还在
@@ -4290,6 +4293,63 @@ export function apply(ctx) {
   })
 
   register({
+    name: 'saperm_hid',
+    description: '虚拟 HID 键鼠（HIDMaestro UMDF2 驱动）：在**设备管理器里创建真实的键盘/鼠标设备**，注入走硬件层——SendInput 会被部分应用（游戏、远程桌面、严格 Raw Input、安全软件）过滤掉，真实 HID 设备不会。action: init（装驱动+建设备，需管理员，仅首次慢）/ status / key（键盘，给 name 或 keys，HID usage 语义）/ mouse（相对位移 + 按钮 + 滚轮）/ dispose。L2 注入；任何失败都会如实返回 error，调用方应回退 SendInput。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', description: 'init | status | key | mouse | dispose' },
+        name: { type: 'string', description: 'key 用：单个键名，如 A / ENTER / F5 / CTRL' },
+        keys: { type: 'array', description: 'key 用：组合键名数组（会同时按下再释放），如 ["CTRL","Z"]', items: { type: 'string' } },
+        holdMs: { type: 'integer', description: 'key 用：按住毫秒（默认 30）' },
+        dx: { type: 'integer', description: 'mouse 用：相对 X 位移' },
+        dy: { type: 'integer', description: 'mouse 用：相对 Y 位移' },
+        buttons: { type: 'integer', description: 'mouse 用：按钮位掩码（1 左 / 2 右 / 4 中）' },
+        wheel: { type: 'integer', description: 'mouse 用：滚轮格数' },
+        keyboard: { type: 'string', description: 'init 用：键盘 profile id（默认 hp-usb-keyboard）' },
+        mouseProfile: { type: 'string', description: 'init 用：鼠标 profile id（默认 logitech-usb-optical-mouse）' },
+      },
+      required: ['action'],
+    },
+    execute: async (args) => {
+      const action = String(args.action || 'status').toLowerCase();
+      if (action === 'status') {
+        const r = await helperCall('hid_status', {}, 15000).catch((e) => ({ error: String(e && e.message || e) }));
+        hidReady = !!(r && r.ready);
+        return { ok: hidReady, action, ...r };
+      }
+      if (action === 'dispose') {
+        const r = await helperCall('hid_dispose', {}, 15000).catch((e) => ({ error: String(e && e.message || e) }));
+        hidReady = false;
+        try { bus && bus.setGuard({ hid: { ready: false } }) } catch { }
+        return { ok: true, action, ...r };
+      }
+      if (action === 'init') {
+        const r = await helperCall('hid_init', { keyboard: args.keyboard || null, mouse: args.mouseProfile || null }, 240000)
+          .catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+        hidReady = !!(r && r.ready);
+        try { bus && bus.setGuard({ hid: { ready: hidReady, keyboard: r && r.keyboard, mouse: r && r.mouse, error: r && r.error } }) } catch { }
+        return { ok: hidReady, action, ...r, hint: hidReady ? undefined : '装驱动需要管理员权限；失败时会自动回退 SendInput' };
+      }
+      if (action === 'key') {
+        const keys = Array.isArray(args.keys) && args.keys.length ? args.keys : (args.name ? [args.name] : []);
+        if (!keys.length) return { ok: false, action, error: 'need-name-or-keys' };
+        const r = await helperCall('hid_key', { keys, holdMs: clampInt(args.holdMs, 30, 5, 5000) }, 20000)
+          .catch((e) => ({ done: false, error: String(e && e.message || e) }));
+        return { ok: !!(r && r.done), action, via: 'hid', ...r };
+      }
+      if (action === 'mouse') {
+        const r = await helperCall('hid_mouse', {
+          dx: clampInt(args.dx, 0, -30000, 30000), dy: clampInt(args.dy, 0, -30000, 30000),
+          buttons: clampInt(args.buttons, 0, 0, 7), wheel: clampInt(args.wheel, 0, -30, 30),
+        }, 20000).catch((e) => ({ done: false, error: String(e && e.message || e) }));
+        return { ok: !!(r && r.done), action, via: 'hid', ...r };
+      }
+      return { ok: false, error: 'unknown-action', action };
+    },
+  })
+
+  register({
     name: 'saperm_act',
     description: '目标级动作：**按可见文本操作，不传坐标**。界面变了也不用改代码——工具自己走策略链（UIA 按名字调 → OCR 定位后真实点击），失败换下一条，并记住哪条在这个窗口里对「这个名字」有效（只记策略，不记坐标，坐标一定会失效）。成功后自己验证：给了 expect 就用业务真值判（强证据），没给就看目标区域前后是否变化（返回里标 weak，不算成功）。适合"点提交/勾选/点某个链接"这类意图明确的动作。',
     parameters: {
@@ -4413,6 +4473,22 @@ export function apply(ctx) {
   })
 
   console.log(`[sa-perm] 权限门已加载（helper=${HELPER_EXE}）。L2=${JSON.stringify(L2_TOOLS)} L3=${JSON.stringify(L3_TOOLS)}`)
+
+  // 虚拟 HID 键鼠自举：面板开了 input.driver 才做（默认关 —— 装驱动要管理员、会改设备管理器，
+  // 不能默认动用户的机器）。延迟 2.5s + 不阻塞启动；失败只记日志并保持 SendInput 回退。
+  setTimeout(() => {
+    try {
+      if (!control || !control.isOn('input.driver')) return
+      helperCall('hid_init', {}, 240000).then((r) => {
+        hidReady = !!(r && r.ready)
+        try { bus && bus.setGuard({ hid: { ready: hidReady, keyboard: r && r.keyboard, mouse: r && r.mouse, error: r && r.error } }) } catch { }
+        console.log(hidReady
+          ? '[sa-perm] 虚拟 HID 就绪：' + r.keyboard + ' / ' + r.mouse + '（设备管理器可见）'
+          : '[sa-perm] 虚拟 HID 未就绪，回退 SendInput：' + ((r && r.error) || 'unknown'))
+      }).catch((e) => { console.log('[sa-perm] 虚拟 HID 初始化异常：' + String((e && e.message) || e).slice(0, 120)) })
+    } catch { }
+  }, 2500).unref?.()
+
 
   // ============ 答题模块（融合自 dsh-exam-autopilot） ============
   // 为什么合进来：答题与屏幕插件共用同一条底层——SaHelper 注入、窗口/前台控制、隔离浏览器。

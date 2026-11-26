@@ -235,6 +235,7 @@ const CTL_SCHEMA = [
   { path: 'inject.wake', type: 'bool', label: '注入立刻唤醒（打断）' },
   { path: 'input.uia', type: 'bool', label: '允许 UIA 后台点击' },
   { path: 'input.native', type: 'bool', label: '允许原生鼠标 (SendInput)' },
+  { path: 'input.driver', type: 'bool', label: '走虚拟 HID 设备（需装驱动）' },
   { path: 'overlay.enabled', type: 'bool', label: '显示浮窗' },
   { path: 'overlay.focusBox', type: 'bool', label: '画焦点红框' },
   { path: 'exam.preferUia', type: 'bool', label: '答题优先 UIA' },

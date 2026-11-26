@@ -20,7 +20,9 @@ export const DEFAULT_CONTROLS = {
   localModel: { enabled: true, maxSpeed: false },
   vision: { budgetTokensPerMin: 6000, intervalMs: 3000, frames: 4, quality: 'low', onlyChanges: true },
   inject: { enabled: true, wake: false },
-  input: { uia: true, native: true },
+  // driver：走虚拟 HID 设备（HIDMaestro UMDF2 驱动）而不是 SendInput。
+  // 默认关：装驱动需要管理员且会改设备管理器，不能默认动用户的机器。
+  input: { uia: true, native: true, driver: false },
   overlay: { enabled: true, focusBox: true },
   exam: { preferUia: true, bankWrite: true },
   guard: { requireIdleMs: 1500 },
