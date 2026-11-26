@@ -3940,6 +3940,159 @@ class Program
                     var after = Win.GetMouseAccel();
                     return new { done = true, before, after, neutralized = after[0] == 0 && after[1] == 0 && after[2] == 0 };
                 }
+            case "trace_bitmap":
+                {
+                    // 从位图直接重建笔路：二值化 → Zhang-Suen 骨架化 → 路径追踪 → 降采样。
+                    // 为什么必须有：靠"看缩略图 + 手工编点"画不出曲线（实测十几次全走形）。
+                    // 观察和绘制必须用同一份数据，中间不能有主观理解。
+                    // 输出点是**画布/窗口内坐标**，可直接喂给 stroke（同一坐标系）。
+                    long hwTB = req.GetProperty("hwnd").GetInt64();
+                    int tx = req.GetProperty("x").GetInt32();
+                    int ty = req.GetProperty("y").GetInt32();
+                    int tw = req.GetProperty("w").GetInt32();
+                    int th = req.GetProperty("h").GetInt32();
+                    int threshTB = req.TryGetProperty("threshold", out var ptt) ? ptt.GetInt32() : 128;
+                    int strideTB = req.TryGetProperty("stride", out var pst2) ? Math.Max(1, pst2.GetInt32()) : 3;
+                    var ihTB = new IntPtr(hwTB);
+                    var (bbuf, bwTB, bhTB, okTB) = Gdi.PrintWindowCapture(ihTB);
+                    if (!okTB) return new { ok = false, error = "capture-failed" };
+
+                    int x0 = Math.Max(0, tx), y0 = Math.Max(0, ty);
+                    int x1 = Math.Min(bwTB, tx + tw), y1 = Math.Min(bhTB, ty + th);
+                    int cw = x1 - x0, ch = y1 - y0;
+                    if (cw < 4 || ch < 4) return new { ok = false, error = "region-too-small" };
+
+                    bool[,] bin = new bool[cw, ch];
+                    int blackCount = 0;
+                    for (int yy = 0; yy < ch; yy++)
+                    {
+                        for (int xx = 0; xx < cw; xx++)
+                        {
+                            int o = ((y0 + yy) * bwTB + (x0 + xx)) * 4;
+                            int b2 = bbuf[o], g3 = bbuf[o + 1], r3 = bbuf[o + 2];
+                            int lum = (r3 * 299 + g3 * 587 + b2 * 114) / 1000;
+                            if (lum < threshTB) { bin[xx, yy] = true; blackCount++; }
+                        }
+                    }
+                    if (blackCount == 0) return new { ok = false, error = "no-ink-in-region", region = new { x = x0, y = y0, w = cw, h = ch } };
+
+                    Trace.Thin(bin, cw, ch);
+                    // 骨架点数（用于覆盖率）
+                    int skelCount = 0;
+                    int ix0 = int.MaxValue, iy0 = int.MaxValue, ix1 = int.MinValue, iy1 = int.MinValue;
+                    for (int yy = 0; yy < ch; yy++)
+                        for (int xx = 0; xx < cw; xx++)
+                        {
+                            if (!bin[xx, yy]) continue;
+                            skelCount++;
+                            if (xx < ix0) ix0 = xx; if (xx > ix1) ix1 = xx;
+                            if (yy < iy0) iy0 = yy; if (yy > iy1) iy1 = yy;
+                        }
+                    var ordered = Trace.Path(bin, cw, ch);
+
+                    // ── 交叉验证：路径覆盖了多少骨架 / 路径 bbox 是否缩水 ──
+                    // 这一步是为"数据出入"加的：扫描说墨迹到某个范围，骨架/路径可能只覆盖一部分，
+                    // 不报出来调用方会以为识别成功了。
+                    var warn = new List<string>();
+                    int px0 = int.MaxValue, py0 = int.MaxValue, px1 = int.MinValue, py1 = int.MinValue;
+                    foreach (var q in ordered)
+                    {
+                        if (q.x < px0) px0 = q.x; if (q.x > px1) px1 = q.x;
+                        if (q.y < py0) py0 = q.y; if (q.y > py1) py1 = q.y;
+                    }
+                    double coverPoints = skelCount > 0 ? (double)ordered.Count / skelCount : 0;
+                    if (ordered.Count == 0) warn.Add("路径为空：骨架可能全是闭环或噪声");
+                    else
+                    {
+                        int inkH = iy1 - iy0, pathH = py1 - py0;
+                        int inkW = ix1 - ix0, pathW = px1 - px0;
+                        if (inkH > 0 && pathH < inkH * 0.8) warn.Add($"路径高度只覆盖墨迹的 {pathH * 100 / inkH}%（墨迹 {inkH}px / 路径 {pathH}px）：骨架分叉未被追踪，底部或顶部会缺失");
+                        if (inkW > 0 && pathW < inkW * 0.8) warn.Add($"路径宽度只覆盖墨迹的 {pathW * 100 / inkW}%：可能有多条不连通笔画");
+                        if (coverPoints < 0.5) warn.Add($"路径点只占骨架的 {coverPoints * 100:0}%：分叉多，单条路径装不下，需要多路径模式");
+                    }
+
+                    var pts = new List<object>();
+                    for (int i = 0; i < ordered.Count; i += strideTB)
+                    {
+                        int gx2 = x0 + ordered[i].x, gy2 = y0 + ordered[i].y;
+                        pts.Add(new { x = gx2, y = gy2 });
+                    }
+                    if (ordered.Count > 0)
+                    {
+                        var lastP = ordered[ordered.Count - 1];
+                        if (pts.Count == 0 || ((dynamic)pts[pts.Count - 1]).x != x0 + lastP.x || ((dynamic)pts[pts.Count - 1]).y != y0 + lastP.y)
+                            pts.Add(new { x = x0 + lastP.x, y = y0 + lastP.y });
+                    }
+
+                    // 坐标层：窗口内 → 屏幕，并支持缩放/平移（把识别出的笔路摆到目标位置）。
+                    // 识别（形状）和坐标（放哪、多大）分开：trace 只负责读形状，
+                    // scale/offset 只负责摆位置。调用方不用自己算任何一个。
+                    float scaleTB = req.TryGetProperty("scale", out var psc) ? (float)psc.GetDouble() : 1f;
+                    if (scaleTB <= 0) scaleTB = 1f;
+                    int offX = req.TryGetProperty("offsetX", out var pox) ? pox.GetInt32() : 0;
+                    int offY = req.TryGetProperty("offsetY", out var poy) ? poy.GetInt32() : 0;
+                    Win.RECT rwTB; Win.GetWindowRect(ihTB, out rwTB);
+                    var screenPts = new List<object>();
+                    // 以区域左上角为缩放基准，避免整体漂移
+                    foreach (var pp in ordered)
+                    {
+                        double lx2 = (pp.x - (x0 - tx)) * scaleTB;
+                        double ly2 = (pp.y - (y0 - ty)) * scaleTB;
+                        screenPts.Add(new { x = (int)Math.Round(rwTB.L + tx + lx2) + offX, y = (int)Math.Round(rwTB.T + ty + ly2) + offY });
+                    }
+
+                    return new
+                    {
+                        ok = true,
+                        region = new { x = x0, y = y0, w = cw, h = ch },
+                        inkPixels = blackCount,
+                        skeletonPoints = skelCount,
+                        pathPoints = ordered.Count,
+                        coverage = Math.Round(coverPoints, 3),
+                        inkBBox = new { x = x0 + ix0, y = y0 + iy0, w = ix1 - ix0, h = iy1 - iy0 },
+                        pathBBox = ordered.Count > 0 ? (object)new { x = x0 + px0, y = y0 + py0, w = px1 - px0, h = py1 - py0 } : null,
+                        warnings = warn,
+                        points = screenPts,
+                        window = new { x = rwTB.L, y = rwTB.T, w = bwTB, h = bhTB },
+                        note = "points 已是屏幕坐标；warnings 非空说明识别不完整，别直接拿去画",
+                    };
+                }
+            case "bitmap_scan":
+                {
+                    // 像素级观察：抓窗口自身内容（不受遮挡影响），对指定区域按行扫描黑色像素段。
+                    // 为什么需要：靠看缩略图估结构画不准——同一行有几条线、每条的 x 范围，
+                    // 只有扫描像素才知道。输出可直接用来重建笔路。
+                    long hwBS = req.GetProperty("hwnd").GetInt64();
+                    int rx = req.GetProperty("x").GetInt32();
+                    int ry = req.GetProperty("y").GetInt32();
+                    int rw = req.GetProperty("w").GetInt32();
+                    int rh = req.GetProperty("h").GetInt32();
+                    int step = req.TryGetProperty("step", out var pst) ? Math.Max(1, pst.GetInt32()) : 8;
+                    int thresh = req.TryGetProperty("threshold", out var pth) ? pth.GetInt32() : 128;
+                    var ihBS = new IntPtr(hwBS);
+                    var (buf, bw, bh, okc) = Gdi.PrintWindowCapture(ihBS);
+                    if (!okc) return new { ok = false, error = "capture-failed" };
+                    Win.RECT rwb; Win.GetWindowRect(ihBS, out rwb);
+                    var rows = new List<object>();
+                    for (int yy = ry; yy < ry + rh && yy < bh; yy += step)
+                    {
+                        if (yy < 0) continue;
+                        var segs = new List<int[]>();
+                        bool inSeg = false; int segStart = 0;
+                        for (int xx = Math.Max(0, rx); xx < rx + rw && xx < bw; xx++)
+                        {
+                            int o = (yy * bw + xx) * 4;
+                            int b = buf[o], g2 = buf[o + 1], r2 = buf[o + 2];
+                            int lum = (r2 * 299 + g2 * 587 + b * 114) / 1000;
+                            bool black = lum < thresh;
+                            if (black && !inSeg) { inSeg = true; segStart = xx; }
+                            else if (!black && inSeg) { inSeg = false; segs.Add(new[] { segStart, xx - 1 }); }
+                        }
+                        if (inSeg) segs.Add(new[] { segStart, Math.Min(rx + rw, bw) - 1 });
+                        if (segs.Count > 0) rows.Add(new { y = yy, segs });
+                    }
+                    return new { ok = true, window = new { x = rwb.L, y = rwb.T, w = bw, h = bh }, step, threshold = thresh, rows };
+                }
             case "preflight":
                 {
                     // 操作前检查（8 项一次拿全）。为什么必须原子：拆成多次查询时，
@@ -4941,5 +5094,116 @@ class Program
             }
         }
         Win.UnregisterHotKey(IntPtr.Zero, HOTKEY_ID);
+    }
+}
+
+/// <summary>
+/// 识别层：位图 → 笔路（纯窗口内坐标，不做任何屏幕换算）。
+/// 拆成独立类就是为了和"坐标换算"分开——识别只管"形状长什么样"，
+/// 坐标只管"画到哪"。两件事分开写，才不会互相污染。
+/// </summary>
+static class Trace
+{
+    /// <summary>Zhang-Suen 细化：把粗笔画压成 1px 骨架。</summary>
+    public static void Thin(bool[,] img, int w, int h)
+    {
+        bool changed = true;
+        int guard = 0;
+        while (changed && guard++ < 60)
+        {
+            changed = false;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                var del = new List<int>();
+                for (int y = 1; y < h - 1; y++)
+                {
+                    for (int x = 1; x < w - 1; x++)
+                    {
+                        if (!img[x, y]) continue;
+                        bool p2 = img[x, y - 1], p3 = img[x + 1, y - 1], p4 = img[x + 1, y], p5 = img[x + 1, y + 1];
+                        bool p6 = img[x, y + 1], p7 = img[x - 1, y + 1], p8 = img[x - 1, y], p9 = img[x - 1, y - 1];
+                        int b = (p2 ? 1 : 0) + (p3 ? 1 : 0) + (p4 ? 1 : 0) + (p5 ? 1 : 0) + (p6 ? 1 : 0) + (p7 ? 1 : 0) + (p8 ? 1 : 0) + (p9 ? 1 : 0);
+                        if (b < 2 || b > 6) continue;
+                        int a = 0;
+                        if (!p2 && p3) a++; if (!p3 && p4) a++; if (!p4 && p5) a++; if (!p5 && p6) a++;
+                        if (!p6 && p7) a++; if (!p7 && p8) a++; if (!p8 && p9) a++; if (!p9 && p2) a++;
+                        if (a != 1) continue;
+                        if (pass == 0) { if ((p2 && p4 && p6) || (p4 && p6 && p8)) continue; }
+                        else { if ((p2 && p4 && p8) || (p2 && p6 && p8)) continue; }
+                        del.Add(y * w + x);
+                    }
+                }
+                foreach (var idx in del) { img[idx % w, idx / w] = false; changed = true; }
+            }
+        }
+    }
+
+    /// <summary>路径追踪：遍历所有端点各走一遍，取最长的那条（G 谱号这类多圈重叠的图形，
+    /// 骨架会分叉，只从第一个端点走会只覆盖一段）。</summary>
+    public static List<(int x, int y)> Path(bool[,] img, int w, int h)
+    {
+        int Count(int x, int y)
+        {
+            int c = 0;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    if (dx == 0 && dy == 0) continue;
+                    int nx = x + dx, ny = y + dy;
+                    if (nx >= 0 && ny >= 0 && nx < w && ny < h && img[nx, ny]) c++;
+                }
+            return c;
+        }
+
+        var endpoints = new List<(int x, int y)>();
+        (int x, int y) anyInk = (-1, -1);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                if (!img[x, y]) continue;
+                if (anyInk.x < 0) anyInk = (x, y);
+                if (Count(x, y) == 1) endpoints.Add((x, y));
+            }
+        if (anyInk.x < 0) return new List<(int x, int y)>();
+        if (endpoints.Count == 0) endpoints.Add(anyInk);   // 纯闭环
+
+        List<(int x, int y)> best = null;
+        foreach (var ep in endpoints)
+        {
+            var walk = Walk(img, w, h, ep, Count);
+            if (best == null || walk.Count > best.Count) best = walk;
+        }
+        return best ?? new List<(int x, int y)>();
+    }
+
+    /// <summary>从指定起点贪心走骨架，方向连续优先（减少锯齿）。</summary>
+    static List<(int x, int y)> Walk(bool[,] img, int w, int h, (int x, int y) start, Func<int, int, int> Count)
+    {
+        var result = new List<(int x, int y)> { start };
+        var seen = new bool[w, h];
+        seen[start.x, start.y] = true;
+        var cur = start;
+        int pdx = 0, pdy = 0;
+        while (true)
+        {
+            (int x, int y) best = (-1, -1);
+            int bestScore = int.MinValue;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    if (dx == 0 && dy == 0) continue;
+                    int nx = cur.x + dx, ny = cur.y + dy;
+                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                    if (!img[nx, ny] || seen[nx, ny]) continue;
+                    int score = dx * pdx + dy * pdy;
+                    if (score > bestScore) { bestScore = score; best = (nx, ny); }
+                }
+            if (best.x < 0) break;
+            seen[best.x, best.y] = true;
+            pdx = best.x - cur.x; pdy = best.y - cur.y;
+            cur = best;
+            result.Add(cur);
+        }
+        return result;
     }
 }
