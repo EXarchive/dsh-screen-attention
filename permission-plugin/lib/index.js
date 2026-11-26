@@ -4536,14 +4536,17 @@ export function apply(ctx) {
         if (!hit) return { ok: false, reason: 'window-not-found', windowTitle: args.windowTitle, hint: 'saperm_window({action:"list"}) 看可用窗口' };
         hwnd = hit.hwnd;
       }
-      // 起点归属校验（坐标不可信时这里会拦住）
-      const pw = await helperCall('point_window', { x: pts[0].x, y: pts[0].y }, 10000).catch(() => null);
-      const onWindow = pw && pw.ok ? { hwnd: pw.hwnd, title: String(pw.title || '').slice(0, 40), min: pw.min === true } : null;
-      if (onWindow && onWindow.min) {
-        return { ok: false, reason: 'target-minimized', error: `起点所属窗口『${onWindow.title}』已最小化`, onWindow };
+      // 起点校验改用 preflight 的两套判据：
+      // point_window 对 WinUI 应用恒报"桌面"（合成层穿透），会误杀合法绘制；
+      // 只有 inWindowRect 才能正确判断 WinUI。
+      const pf = await helperCall('preflight', { hwnd, points: [pts[0]] }, 30000).catch(() => null);
+      const p0 = pf && pf.points && pf.points[0] ? pf.points[0] : null;
+      const onWindow = p0 ? { hwnd: p0.hwnd, title: String(p0.title || '').slice(0, 40), min: p0.min === true, onTarget: p0.onTarget === true, inWindowRect: p0.inWindowRect === true } : null;
+      if (pf && pf.window && pf.window.min) {
+        return { ok: false, reason: 'target-minimized', error: `起点所属窗口已最小化`, onWindow };
       }
-      if (args.windowTitle && onWindow && !onWindow.title.includes(args.windowTitle)) {
-        return { ok: false, reason: 'wrong-window', error: `起点属于『${onWindow.title}』，不是『${args.windowTitle}』`, onWindow, hint: '这个坐标现在不属于目标窗口：窗口可能被遮挡/移走，或该应用是 WinUI（坐标体系与 Win32 不同）' };
+      if (p0 && p0.onTarget === false && p0.inWindowRect === false) {
+        return { ok: false, reason: 'wrong-window', error: `起点 (${pts[0].x},${pts[0].y}) 不在目标窗口矩形内（属于 ${p0.title || '无窗口'}）`, onWindow, hint: '窗口可能移动了：先跑 saperm_preflight 看 window.rect 与 moved' };
       }
       const r = await helperCall('stroke', { hwnd, points: pts, gapMs: clampInt(args.gapMs, 6, 1, 200) }, 180000)
         .catch((e) => ({ done: false, error: String((e && e.message) || e) }));

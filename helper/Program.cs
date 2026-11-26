@@ -3881,13 +3881,28 @@ class Program
                             Win.SetWindowPos(target2, Win.HWND_TOPMOST, 0, 0, 0, 0, Win.SWP_NOMOVE | Win.SWP_NOSIZE | Win.SWP_SHOWWINDOW);
                             topSt = true; Thread.Sleep(120);
                         }
-                        // 起点归属校验
-                        var hAtS = Win.WindowFromPointDeep(pts[0].x, pts[0].y);
-                        if (target2 != IntPtr.Zero && hAtS != target2)
+                        // 起点归属校验：用**矩形包含**，不用 WindowFromPoint。
+                        // WinUI 应用（Win11 画图）的画布是 DirectComposition 表面，
+                        // WindowFromPoint 会穿透到桌面/下层窗口（实测恒为 "Program Manager"），
+                        // 用它会误杀所有对 WinUI 的合法绘制。矩形包含对 Win32/WinUI 都成立。
+                        if (target2 != IntPtr.Zero)
                         {
-                            var sbO = new StringBuilder(256);
-                            if (hAtS != IntPtr.Zero) Win.GetWindowText(hAtS, sbO, 256);
-                            return new { done = false, reason = "wrong-window-at-start", startTitle = sbO.ToString(), error = "起点不在目标窗口上" };
+                            Win.RECT rwS; Win.GetWindowRect(target2, out rwS);
+                            bool inRectS = pts[0].x >= rwS.L && pts[0].x < rwS.R && pts[0].y >= rwS.T && pts[0].y < rwS.B;
+                            if (!inRectS)
+                            {
+                                var hAtS = Win.WindowFromPointDeep(pts[0].x, pts[0].y);
+                                var sbO = new StringBuilder(256);
+                                if (hAtS != IntPtr.Zero) Win.GetWindowText(hAtS, sbO, 256);
+                                return new
+                                {
+                                    done = false,
+                                    reason = "start-outside-window",
+                                    startTitle = sbO.ToString(),
+                                    windowRect = new { x = rwS.L, y = rwS.T, w = rwS.R - rwS.L, h = rwS.B - rwS.T },
+                                    error = $"起点 ({pts[0].x},{pts[0].y}) 不在目标窗口矩形内",
+                                };
+                            }
                         }
                         Win.MouseMove(pts[0].x, pts[0].y); Thread.Sleep(35);
                         Win.MouseDown(0x0002);
