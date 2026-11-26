@@ -2542,7 +2542,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_click',
-    description: '点击屏幕坐标（L2 普通输入：本会话首次调用需用户授权，之后免审）。holdMs 可控制按住时长（默认 25ms，长按菜单/拖拽起点用）',
+    description: '点击屏幕坐标（L2 普通输入：本会话首次调用需用户授权，之后免审）。holdMs 可控制按住时长（默认 25ms，长按菜单/拖拽起点用）。driver:true 时按钮走虚拟 HID 设备（真实硬件层；定位仍用绝对移动保证精确），失败自动回退 SendInput。',
     parameters: {
       type: 'object',
       properties: {
@@ -2550,10 +2550,27 @@ export function apply(ctx) {
         y: { type: 'integer', description: '屏幕 y 坐标' },
         button: { type: 'string', description: 'left（默认）| right | middle' },
         holdMs: { type: 'integer', description: '按下到抬起的保持时间（默认 25，范围 0~10000）' },
+        driver: { type: 'boolean', description: 'true=按钮走虚拟 HID（需先 saperm_hid init）' },
       },
       required: ['x', 'y'],
     },
     execute: async (args) => {
+      // 走 HID：先绝对定位（HID 鼠标只发相对位移，定位精度靠绝对移动保证），再发 HID 按钮
+      const useDriver = args.driver === true || (hidReady && (() => { try { return control && control.isOn('input.driver') } catch { return false } })())
+      if (useDriver) {
+        const btnMask = args.button === 'right' ? 2 : args.button === 'middle' ? 4 : 1
+        const hold = clampInt(args.holdMs, 25, 0, 10000)
+        await helperCall('move', { x: args.x, y: args.y }, 15000).catch(() => { })
+        const down = await helperCall('hid_mouse', { buttons: btnMask }, 15000).catch((e) => ({ done: false, error: String((e && e.message) || e) }))
+        if (down && down.done) {
+          if (hold > 0) await new Promise((r) => setTimeout(r, hold))
+          const up = await helperCall('hid_mouse', { buttons: 0 }, 15000).catch(() => ({ done: false }))
+          if (up && up.done) return { injected: true, via: 'hid', x: args.x, y: args.y, button: args.button || 'left', holdMs: hold }
+        }
+        // HID 失败 → 回退到原生点击（把原因带回去，不静默）
+        const fb = await helperCall('click', { x: args.x, y: args.y, button: args.button || 'left', holdMs: clampInt(args.holdMs, 0, 0, 10000) }, 20000)
+        return { injected: true, via: 'sendinput-fallback', x: args.x, y: args.y, driverError: (down && down.error) || 'hid-failed', ...fb }
+      }
       const r = await helperCall('click', { x: args.x, y: args.y, button: args.button || 'left', holdMs: clampInt(args.holdMs, 0, 0, 10000) })
       return { injected: true, helper: true, x: args.x, y: args.y, button: args.button || 'left', holdMs: (r && r.holdMs) ?? 25, clickMs: (r && r.clickMs) ?? null, verified: (r && r.verified) ?? null }
     },
@@ -2642,16 +2659,40 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_drag',
-    description: '从 (x1,y1) 拖拽到 (x2,y2)（L3 高危：本会话首次需授权，之后免审）',
+    description: '从 (x1,y1) 拖拽到 (x2,y2)（L3 高危：本会话首次需授权，之后免审）。driver:true 时按住/移动/释放都走虚拟 HID 设备（真实硬件层），失败自动回退 SendInput。',
     parameters: {
       type: 'object',
       properties: {
         x1: { type: 'integer' }, y1: { type: 'integer' },
         x2: { type: 'integer' }, y2: { type: 'integer' },
+        driver: { type: 'boolean', description: 'true=走虚拟 HID（需先 saperm_hid init）' },
+        steps: { type: 'integer', description: 'driver 模式的中间移动步数（默认 24，越大越像真人拖动）' },
       },
       required: ['x1', 'y1', 'x2', 'y2'],
     },
     execute: async (args) => {
+      const useDriver = args.driver === true || (hidReady && (() => { try { return control && control.isOn('input.driver') } catch { return false } })())
+      if (useDriver) {
+        // HID 拖拽：绝对定位到起点 → HID 按下 → 逐段相对移动 → HID 抬起。
+        // 相对位移会经过系统指针加速，所以按剩余距离分段逐步逼近目标，最后用一次绝对校正。
+        const steps = clampInt(args.steps, 24, 2, 200)
+        const down = await helperCall('move', { x: args.x1, y: args.y1 }, 15000).then(() => helperCall('hid_mouse', { buttons: 1 }, 15000)).catch(() => ({ done: false }))
+        if (down && down.done) {
+          let cx = args.x1, cy = args.y1
+          for (let i = 1; i <= steps; i++) {
+            const tx = Math.round(args.x1 + (args.x2 - args.x1) * i / steps)
+            const ty = Math.round(args.y1 + (args.y2 - args.y1) * i / steps)
+            await helperCall('hid_mouse', { dx: tx - cx, dy: ty - cy }, 15000).catch(() => { })
+            cx = tx; cy = ty
+          }
+          // 校正：加速会让实际位置偏离，补一次绝对移动再放开
+          await helperCall('move', { x: args.x2, y: args.y2 }, 15000).catch(() => { })
+          const up = await helperCall('hid_mouse', { buttons: 0 }, 15000).catch(() => ({ done: false }))
+          if (up && up.done) return { injected: true, via: 'hid', from: [args.x1, args.y1], to: [args.x2, args.y2], steps }
+        }
+        const fb = await helperCall('drag', { x1: args.x1, y1: args.y1, x2: args.x2, y2: args.y2 }, 30000)
+        return { injected: true, via: 'sendinput-fallback', from: [args.x1, args.y1], to: [args.x2, args.y2], driverError: (down && down.error) || 'hid-failed', ...fb }
+      }
       await helperCall('drag', { x1: args.x1, y1: args.y1, x2: args.x2, y2: args.y2 })
       return { injected: true, helper: true, from: [args.x1, args.y1], to: [args.x2, args.y2] }
     },
