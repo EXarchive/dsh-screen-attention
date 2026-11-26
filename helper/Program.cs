@@ -659,6 +659,44 @@ static class Win
         Send(a);
     }
 
+    // ── 指针加速开关（HID 拖拽要 1:1 的相对位移，必须临时关掉"提高指针精确度"）──
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, int[] pvParam, uint fWinIni);
+
+    public static int[] GetMouseAccel()
+    {
+        var v = new int[3];
+        try { SystemParametersInfo(0x0003 /*SPI_GETMOUSE*/, 0, v, 0); } catch { v[0] = 6; v[1] = 10; v[2] = 1; }
+        return v;
+    }
+
+    public static void SetMouseAccel(int[] v)
+    {
+        if (v == null || v.Length < 3) return;
+        SystemParametersInfo(0x0004 /*SPI_SETMOUSE*/, 0, v, 0x01 | 0x02 /*UPDATEINIFILE|SENDCHANGE*/);
+    }
+
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(int x, int y);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+
+    /// <summary>坐标 → 顶层窗口（穿透子控件）。用于回答"我到底点在了谁身上"。</summary>
+    public static IntPtr WindowFromPointDeep(int x, int y)
+    {
+        try
+        {
+            var h = WindowFromPoint(x, y);
+            if (h == IntPtr.Zero) return IntPtr.Zero;
+            var root = GetAncestor(h, 2 /*GA_ROOT*/);
+            return root != IntPtr.Zero ? root : h;
+        }
+        catch { return IntPtr.Zero; }
+    }
+
+    public static string ClassNameOf(IntPtr h)
+    {
+        try { var sb = new StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); } catch { return ""; }
+    }
+
     public static string ForegroundTitle()
     {
         try
@@ -3667,13 +3705,48 @@ class Program
                     int x1 = req.GetProperty("x1").GetInt32(), y1 = req.GetProperty("y1").GetInt32();
                     int x2 = req.GetProperty("x2").GetInt32(), y2 = req.GetProperty("y2").GetInt32();
                     int dur = req.TryGetProperty("durationMs", out var dm) ? dm.GetInt32() : 300;
+                    bool useHid = req.TryGetProperty("hid", out var phid) && phid.ValueKind == JsonValueKind.True;
+                    int steps = Math.Max(1, dur / 10);
+
+                    if (useHid && HidVirtual.Ready)
+                    {
+                        // HID 拖拽：相对位移会经过系统"指针加速"，轨迹不可控（实测 44×32 只画出 3×7）。
+                        // 做法：临时关掉指针加速（三参数置 0 → 1:1 直线映射），画完还原。
+                        var oldAccel = Win.GetMouseAccel();
+                        try
+                        {
+                            Win.SetMouseAccel(new[] { 0, 0, 0 });
+                            Thread.Sleep(50);
+                            Win.MouseMove(x1, y1);           // 绝对定位到起点（保证起点精确）
+                            Thread.Sleep(40);
+                            HidVirtual.SubmitMouse(0, 0, 1); // HID 左键按下
+                            Thread.Sleep(25);
+                            Win.GetCursorPos(out var cur);
+                            for (int i = 1; i <= steps; i++)
+                            {
+                                int tx = x1 + (x2 - x1) * i / steps;
+                                int ty = y1 + (y2 - y1) * i / steps;
+                                int dx = tx - cur.X, dy = ty - cur.Y;
+                                if (dx != 0 || dy != 0) HidVirtual.SubmitMouse(dx, dy, 1);
+                                Thread.Sleep(8);
+                                Win.GetCursorPos(out cur);
+                            }
+                            Thread.Sleep(20);
+                            HidVirtual.SubmitMouse(0, 0, 0); // HID 左键抬起
+                            return new { done = true, mode = "hid", steps, accelRestored = true };
+                        }
+                        finally
+                        {
+                            try { Win.SetMouseAccel(oldAccel); } catch { }
+                        }
+                    }
+
                     // 关键：必须用 SendInput 绝对移动（MouseMove），不能用 SetCursorPos。
                     // SetCursorPos 只改光标位置、**不生成 WM_MOUSEMOVE**，画图/画板这类应用
                     // 收不到拖拽，结果就是"拖了但什么都没画出来"（2026-11-26 实测踩过）。
                     Win.MouseMove(x1, y1);
                     Thread.Sleep(30);
                     Win.MouseDown(0x0002); // 左键按下（按住拖拽）
-                    int steps = Math.Max(1, dur / 10);
                     for (int i = 1; i <= steps; i++)
                     {
                         int cx = x1 + (x2 - x1) * i / steps;
@@ -3682,7 +3755,7 @@ class Program
                         Thread.Sleep(10);
                     }
                     Win.MouseUp(0x0004); // 左键释放
-                    return new { done = true };
+                    return new { done = true, mode = useHid ? "sendinput-fallback" : "sendinput" };
                 }
             case "topmost":
                 {
@@ -3765,6 +3838,31 @@ class Program
                 {
                     Win.GetCursorPos(out var cp);
                     return new { x = cp.X, y = cp.Y };
+                }
+            // ── "我点在了谁身上"：坐标 → 顶层窗口 ──
+            // 为什么需要：点击/拖拽返回 done:true 只说明"命令发出去了"，
+            // 不代表落在了预期窗口上。窗口最小化/被遮挡/移走时，点击会静默打到别的窗口，
+            // 而调用方（AI）看不出任何异常 —— 这是最容易产生假成功的地方。
+            case "point_window":
+                {
+                    int px = req.GetProperty("x").GetInt32(), py = req.GetProperty("y").GetInt32();
+                    var h0 = Win.WindowFromPointDeep(px, py);   // 穿透子窗口拿顶层
+                    if (h0 == IntPtr.Zero) return new { ok = false, error = "no-window-at-point", x = px, y = py };
+                    var sbT = new StringBuilder(512); Win.GetWindowText(h0, sbT, 512);
+                    Win.RECT r; Win.GetWindowRect(h0, out r);
+                    int cloaked = 0; Win.DwmGetWindowAttribute(h0, 14, out cloaked, sizeof(int));
+                    return new
+                    {
+                        ok = true, x = px, y = py,
+                        hwnd = (long)h0.ToInt64(),
+                        title = sbT.ToString(),
+                        cls = Win.ClassNameOf(h0),
+                        rect = new { x = r.L, y = r.T, w = r.R - r.L, h = r.B - r.T },
+                        fg = Win.GetForegroundWindow() == h0,
+                        min = Win.IsIconic(h0),
+                        visible = Win.IsWindowVisible(h0),
+                        cloaked = cloaked != 0,
+                    };
                 }
             // ── 虚拟 HID 设备（HIDMaestro UMDF2 驱动）──
             case "hid_init":

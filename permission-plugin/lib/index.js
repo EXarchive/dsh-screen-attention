@@ -2551,10 +2551,22 @@ export function apply(ctx) {
         button: { type: 'string', description: 'left（默认）| right | middle' },
         holdMs: { type: 'integer', description: '按下到抬起的保持时间（默认 25，范围 0~10000）' },
         driver: { type: 'boolean', description: 'true=按钮走虚拟 HID（需先 saperm_hid init）' },
+        windowTitle: { type: 'string', description: '期望目标窗口标题子串；给了就校验坐标真的属于它，不符直接报错不动作' },
       },
       required: ['x', 'y'],
     },
     execute: async (args) => {
+      // 前置校验：这个坐标现在属于谁？
+      // 为什么必须有：done:true 只说明命令发出去了，不代表落在预期窗口上。
+      // 窗口最小化/被遮挡/移走时，点击会静默打到别的窗口（实战：画图最小化后点到了 DSH）。
+      const pw = await helperCall('point_window', { x: args.x, y: args.y }, 10000).catch(() => null);
+      const onWindow = pw && pw.ok ? { hwnd: pw.hwnd, title: String(pw.title || '').slice(0, 40), min: pw.min === true, fg: pw.fg === true } : null;
+      if (onWindow && onWindow.min) {
+        return { ok: false, reason: 'target-minimized', error: `(${args.x},${args.y}) 所属窗口『${onWindow.title}』已最小化，点击会打到别的窗口`, onWindow, hint: '先用 saperm_activate({hwnd}) 恢复窗口，再点' };
+      }
+      if (args.windowTitle && onWindow && !onWindow.title.includes(args.windowTitle)) {
+        return { ok: false, reason: 'wrong-window', error: `坐标属于『${onWindow.title}』，不是『${args.windowTitle}』`, onWindow, hint: '窗口可能移动或被遮挡：saperm_window({action:"list"}) 拿最新 rect' };
+      }
       // 走 HID：先绝对定位（HID 鼠标只发相对位移，定位精度靠绝对移动保证），再发 HID 按钮
       const useDriver = args.driver === true || (hidReady && (() => { try { return control && control.isOn('input.driver') } catch { return false } })())
       if (useDriver) {
@@ -2565,14 +2577,14 @@ export function apply(ctx) {
         if (down && down.done) {
           if (hold > 0) await new Promise((r) => setTimeout(r, hold))
           const up = await helperCall('hid_mouse', { buttons: 0 }, 15000).catch(() => ({ done: false }))
-          if (up && up.done) return { injected: true, via: 'hid', x: args.x, y: args.y, button: args.button || 'left', holdMs: hold }
+          if (up && up.done) return { injected: true, via: 'hid', x: args.x, y: args.y, button: args.button || 'left', holdMs: hold, onWindow }
         }
         // HID 失败 → 回退到原生点击（把原因带回去，不静默）
         const fb = await helperCall('click', { x: args.x, y: args.y, button: args.button || 'left', holdMs: clampInt(args.holdMs, 0, 0, 10000) }, 20000)
-        return { injected: true, via: 'sendinput-fallback', x: args.x, y: args.y, driverError: (down && down.error) || 'hid-failed', ...fb }
+        return { injected: true, via: 'sendinput-fallback', x: args.x, y: args.y, driverError: (down && down.error) || 'hid-failed', onWindow, ...fb }
       }
       const r = await helperCall('click', { x: args.x, y: args.y, button: args.button || 'left', holdMs: clampInt(args.holdMs, 0, 0, 10000) })
-      return { injected: true, helper: true, x: args.x, y: args.y, button: args.button || 'left', holdMs: (r && r.holdMs) ?? 25, clickMs: (r && r.clickMs) ?? null, verified: (r && r.verified) ?? null }
+      return { injected: true, helper: true, x: args.x, y: args.y, button: args.button || 'left', holdMs: (r && r.holdMs) ?? 25, clickMs: (r && r.clickMs) ?? null, verified: (r && r.verified) ?? null, onWindow }
     },
   })
 
