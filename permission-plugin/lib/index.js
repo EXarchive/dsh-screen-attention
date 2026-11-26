@@ -383,6 +383,12 @@ function armIdleShutdown() {
   clearTimeout(helperSingleton.idleTimer)
   helperSingleton.idleTimer = setTimeout(() => {
     if (helperSingleton.refs > 0 || observationHolds > 0) return
+    // 虚拟 HID 设备活在 helper 进程里：helper 一退，设备管理器里的键盘/鼠标就消失。
+    // 所以开了 input.driver 且设备已就绪时不让 helper 空闲退出——用户开这个开关
+    // 就是要"设备一直在"，让它闪掉反而更糟（设备实例变化，有应用会重新认设备）。
+    try {
+      if (hidReady && control && control.isOn('input.driver')) return
+    } catch { }
     const p = helperSingleton.proc
     if (!p) return
     helperSingleton.expectedShutdown = true
