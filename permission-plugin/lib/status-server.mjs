@@ -378,4 +378,24 @@ function listenNext() {
     if (!NO_OPEN) execFile('cmd', ['/c', 'start', '', url], { windowsHide: true }, () => { });
   });
 }
+
+// 幂等启动（顶层，ES module 支持 top-level await）：
+// 候选端口上如果已经有**我们自己**的实例（/api/ping 回报同一个 state 目录），直接复用并退出。
+// 以前端口被自己旧实例占住会被当成 EADDRINUSE 换下一个端口，结果堆出 9333/9334/9335…
+// 好几个面板、各自写同一份 state.json（2026-11-26 实测）。
+const existing = await (async () => {
+  for (const p of PORT_CANDIDATES) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${p}/api/ping`, { signal: AbortSignal.timeout(600) });
+      if (!r.ok) continue;
+      const j = await r.json();
+      if (j && j.ok && j.dir === DIR) return { port: p, url: `http://127.0.0.1:${p}/` };
+    } catch { }
+  }
+  return null;
+})();
+if (existing && !process.env.SA_STATUS_FORCE) {
+  console.log(`[status-server] 已有实例在跑：${existing.url}（不重复启动；强起用 SA_STATUS_FORCE=1）`);
+  process.exit(0);
+}
 listenNext();
