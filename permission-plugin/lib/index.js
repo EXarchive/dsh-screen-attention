@@ -2679,10 +2679,21 @@ export function apply(ctx) {
         x2: { type: 'integer' }, y2: { type: 'integer' },
         driver: { type: 'boolean', description: 'true=走虚拟 HID（需先 saperm_hid init）' },
         steps: { type: 'integer', description: 'driver 模式的中间移动步数（默认 24，越大越像真人拖动）' },
+        windowTitle: { type: 'string', description: '期望目标窗口标题子串；给了就校验起点真的落在它上面，不符直接报错不动作' },
       },
       required: ['x1', 'y1', 'x2', 'y2'],
     },
     execute: async (args) => {
+      // 前置校验：起点坐标属于谁？窗口最小化/移走时拖拽会静默落到别的窗口
+      // （实战：画图被最小化后，整组拖拽全落在 DSH 上，而 done 一直是 true）
+      const pwD = await helperCall('point_window', { x: args.x1, y: args.y1 }, 10000).catch(() => null);
+      const onWindow = pwD && pwD.ok ? { hwnd: pwD.hwnd, title: String(pwD.title || '').slice(0, 40), min: pwD.min === true, fg: pwD.fg === true } : null;
+      if (onWindow && onWindow.min) {
+        return { ok: false, reason: 'target-minimized', error: `起点 (${args.x1},${args.y1}) 所属窗口『${onWindow.title}』已最小化，拖拽会落到别的窗口`, onWindow, hint: '先 saperm_activate({hwnd}) 恢复窗口' };
+      }
+      if (args.windowTitle && onWindow && !onWindow.title.includes(args.windowTitle)) {
+        return { ok: false, reason: 'wrong-window', error: `起点属于『${onWindow.title}』，不是『${args.windowTitle}』`, onWindow, hint: '窗口可能移动/被遮挡：saperm_window({action:"list"}) 拿最新 rect' };
+      }
       const useDriver = args.driver === true || (hidReady && (() => { try { return control && control.isOn('input.driver') } catch { return false } })())
       if (useDriver) {
         // HID 拖拽：绝对定位到起点 → HID 按下 → 逐段相对移动 → HID 抬起。
@@ -2700,13 +2711,13 @@ export function apply(ctx) {
           // 校正：加速会让实际位置偏离，补一次绝对移动再放开
           await helperCall('move', { x: args.x2, y: args.y2 }, 15000).catch(() => { })
           const up = await helperCall('hid_mouse', { buttons: 0 }, 15000).catch(() => ({ done: false }))
-          if (up && up.done) return { injected: true, via: 'hid', from: [args.x1, args.y1], to: [args.x2, args.y2], steps }
+          if (up && up.done) return { injected: true, via: 'hid', from: [args.x1, args.y1], to: [args.x2, args.y2], steps, onWindow }
         }
         const fb = await helperCall('drag', { x1: args.x1, y1: args.y1, x2: args.x2, y2: args.y2 }, 30000)
-        return { injected: true, via: 'sendinput-fallback', from: [args.x1, args.y1], to: [args.x2, args.y2], driverError: (down && down.error) || 'hid-failed', ...fb }
+        return { injected: true, via: 'sendinput-fallback', from: [args.x1, args.y1], to: [args.x2, args.y2], driverError: (down && down.error) || 'hid-failed', onWindow, ...fb }
       }
       await helperCall('drag', { x1: args.x1, y1: args.y1, x2: args.x2, y2: args.y2 })
-      return { injected: true, helper: true, from: [args.x1, args.y1], to: [args.x2, args.y2] }
+      return { injected: true, helper: true, from: [args.x1, args.y1], to: [args.x2, args.y2], onWindow }
     },
   })
 
