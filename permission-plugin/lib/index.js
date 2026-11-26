@@ -1243,8 +1243,12 @@ export function apply(ctx) {
       } catch (e) { console.warn('[sa-perm] 状态服务拉起失败：' + ((e && e.message) || e)) }
     }
     setTimeout(() => {
-      fetch('http://127.0.0.1:9334/api/ping', { signal: AbortSignal.timeout(1200) })
-        .then((r) => { if (!r.ok) spawnStatus() })
+      // 探测整串候选端口：服务按顺序抢第一个可用端口，只探一个必然经常对不上
+      const probe = ['9333', '9334', '9335', '18080', '28080']
+      let alive = false
+      Promise.all(probe.map((p) => fetch(`http://127.0.0.1:${p}/api/ping`, { signal: AbortSignal.timeout(700) })
+        .then((r) => r.ok).catch(() => false)))
+        .then((rs) => { alive = rs.some(Boolean); if (!alive) spawnStatus() })
         .catch(() => spawnStatus())
     }, 1800).unref?.()
   } catch (e) { console.warn('[sa-perm] 状态服务初始化跳过：' + ((e && e.message) || e)) }

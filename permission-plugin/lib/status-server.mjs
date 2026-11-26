@@ -19,6 +19,31 @@ import { execFile } from 'node:child_process';
 // 复用插件侧的默认值：以前面板自己抄了一份 DEFAULT_CONTROLS，两份会漂（审计项 H2）
 import { DEFAULT_CONTROLS } from './control.mjs';
 
+// ── 控制项定义（唯一真源，Node 端）──────────────────────────────────
+// PAGE 里的内嵌 UI 也有一份同名定义（历史遗留，给 iframe 版用的）；
+// 但**新界面（lib/client.js）只认这个**——通过 /api/schema 拿，
+// 两边不各抄一份（抄了必然漂，审计 H2 就是查这个）。
+const CTL_SCHEMA = [
+  { path: 'turbo', type: 'bool', label: '最大速度 / 不计 token' },
+  { path: 'localModel.enabled', type: 'bool', label: '启用本地模型 (VLM)' },
+  { path: 'localModel.maxSpeed', type: 'bool', label: '只看速度（跳过 VLM）' },
+  { path: 'vision.budgetTokensPerMin', type: 'num', label: '视觉流预算 token/分', min: 0, max: 60000, step: 500 },
+  { path: 'vision.intervalMs', type: 'num', label: '视觉流间隔 ms', min: 800, max: 60000, step: 100 },
+  { path: 'vision.frames', type: 'num', label: '每次拼帧数', min: 1, max: 12, step: 1 },
+  { path: 'vision.quality', type: 'sel', label: '清晰度', options: ['low', 'standard', 'high', 'ultra'] },
+  { path: 'vision.onlyChanges', type: 'bool', label: '只在有变化时发图' },
+  { path: 'inject.enabled', type: 'bool', label: '允许自动注入会话' },
+  { path: 'inject.wake', type: 'bool', label: '注入立刻唤醒（打断）' },
+  { path: 'input.uia', type: 'bool', label: '允许 UIA 后台点击' },
+  { path: 'input.native', type: 'bool', label: '允许原生鼠标 (SendInput)' },
+  { path: 'input.driver', type: 'bool', label: '走虚拟 HID 设备（需装驱动）' },
+  { path: 'overlay.enabled', type: 'bool', label: '显示浮窗' },
+  { path: 'overlay.focusBox', type: 'bool', label: '画焦点红框' },
+  { path: 'exam.preferUia', type: 'bool', label: '答题优先 UIA' },
+  { path: 'exam.bankWrite', type: 'bool', label: '允许写题库' },
+  { path: 'guard.requireIdleMs', type: 'num', label: '用户空闲阈值 ms', min: 0, max: 10000, step: 100 },
+];
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const argOf = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
@@ -312,8 +337,27 @@ tick(); setInterval(tick, 1000); loadControls();
 
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
-  const json = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  const json = (code, obj) => {
+  res.writeHead(code, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    // 浏览器半身（lib/client.js）挂在 DSH 页面里，跨端口 fetch 本服务需要 CORS。
+    // 只放行本机来源：DSH web GUI 换端口时自动跟着变，外部站点一律不放。
+    'access-control-allow-origin': (() => {
+      try {
+        const o = req.headers.origin || ''
+        return /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(o) ? o : 'http://127.0.0.1:3080'
+      } catch { return 'http://127.0.0.1:3080' }
+    })(),
+    'access-control-allow-headers': 'content-type',
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    vary: 'origin',
+  })
+  res.end(JSON.stringify(obj))
+}
   try {
+    // CORS 预检：浏览器半身在 DSH 页面里 POST /api/control 前会先发 OPTIONS
+    if (req.method === 'OPTIONS') { json(204, {}); return }
     if (url.pathname === '/' || url.pathname === '/index.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       return res.end(PAGE);
@@ -343,6 +387,12 @@ const server = createServer((req, res) => {
       return json(405, { ok: false, error: 'method-not-allowed' });
     }
     if (url.pathname === '/api/ping') return json(200, { ok: true, dir: DIR, at: new Date().toISOString() });
+    // 控制项 schema + 当前值：浏览器半身（lib/client.js）靠它渲染表单，
+    // 两边不各抄一份定义（抄了必然漂，审计 H2 就是查这个）。
+    if (url.pathname === '/api/schema') {
+      const cur = readControl();
+      return json(200, { ok: true, controls: CTL_SCHEMA, values: cur, updatedAt: cur.updatedAt || null });
+    }
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('not found');
   } catch (e) {
