@@ -7,7 +7,7 @@
  * 2. 只连/只关自己拉起的那个 target，绝不整进程 taskkill（会连带杀掉用户正在用的浏览器）。
  * 3. 窗口放到屏幕外，不抢焦点、不遮挡。
  */
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -42,6 +42,34 @@ export function isoDir(browser = 'edge') {
   return d;
 }
 
+/**
+ * 杀掉占用同一 --user-data-dir 的隔离浏览器残留进程。
+ *
+ * 为什么必须做：Edge/Chrome 是单实例的——同一 user-data-dir 已有进程时，
+ * 新的启动参数会被**整体忽略**（不报错、不开调试端口），表现为
+ * "明明拉起了浏览器，25 秒端口还不通"。
+ * 只按命令行精确匹配我们的隔离目录，绝不碰用户自己的浏览器（铁律 2026-11-15）。
+ */
+async function killSameProfile(dir) {
+  if (!dir) return 0;
+  try {
+    const ps = [
+      "Get-CimInstance Win32_Process -Filter \x22Name='msedge.exe' or Name='chrome.exe'\x22 |",
+      `Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${dir.replace(/'/g, "''")}') } |`,
+      'Select-Object -ExpandProperty ProcessId',
+    ].join(' ');
+    const out = await new Promise((res) => {
+      execFile('powershell', ['-NoProfile', '-Command', ps], { timeout: 8000 }, (e, stdout) => res(stdout || ''));
+    });
+    const pids = String(out).split(/\s+/).map((s) => s.trim()).filter((s) => /^\d+$/.test(s));
+    for (const pid of pids) {
+      try { execFile('taskkill', ['/PID', pid, '/F'], () => { }); } catch { }
+    }
+    if (pids.length) await sleep(1500);
+    return pids.length;
+  } catch { return 0; }
+}
+
 async function portAlive(port, timeoutMs = 1500) {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeoutMs) });
@@ -73,9 +101,16 @@ export async function ensure({ browser = 'edge', port = 9223, url = 'about:blank
     const exe = findExe(browser);
     if (!exe) throw new Error(`没找到 ${browser} 可执行文件，请显式传 exe 或用 ensure({exe})`);
     const dir = isoDir(browser);
+    // 关键：先清掉占着同一个 --user-data-dir 的旧实例。
+    // Edge/Chrome 是单实例：同目录已有进程时，新参数会被**整体忽略**（不报错、不开端口），
+    // 表现为"拉起了浏览器但 25 秒端口还不通"（2026-11-26 实测踩了两轮）。
+    // 只杀命令行里带我们这个隔离目录的进程，绝不碰用户自己的浏览器。
+    await killSameProfile(dir);
     const args = [
       `--user-data-dir=${dir}`,
       `--remote-debugging-port=${port}`,
+      // 显式绑回环：不写这一条时，某些版本/环境下端口不开（实测 Edge 158）
+      '--remote-debugging-address=127.0.0.1',
       '--remote-allow-origins=*',
       '--no-first-run',
       '--no-default-browser-check',
