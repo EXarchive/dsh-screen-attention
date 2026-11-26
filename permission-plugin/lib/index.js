@@ -1840,7 +1840,7 @@ export function apply(ctx) {
         const list = ((w && w.windows) || []).filter((x) => x.w >= 200 && x.h >= 120)
         return {
           count: list.length,
-          windows: list.map((x) => ({ hwnd: x.hwnd, title: String(x.title).slice(0, 70), w: x.w, h: x.h, x: x.x, y: x.y, fg: x.fg })),
+          windows: list.map((x) => ({ hwnd: x.hwnd, title: String(x.title).slice(0, 70), w: x.w, h: x.h, x: x.x, y: x.y, fg: x.fg, min: x.min === true })),
         }
       }
       const maxW = args.maxW ? Math.min(2048, Math.max(120, args.maxW)) : snapWidth(qualityWidth(args.quality) || 1260)
