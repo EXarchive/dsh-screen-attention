@@ -183,6 +183,13 @@ async function tick() {
         + ' · 浮窗=' + (eff.overlay && eff.overlay.enabled ? '开' : '关')
         + (eff.updatedAt ? ' · 配置时间 ' + new Date(eff.updatedAt).toLocaleTimeString('zh-CN') : '')
       : '插件实际读到：等待上报（若插件已加载超过 10 分钟仍未出现，说明运行的是不支持控制面的旧版本，重启 dsh 即可）';
+    // 虚拟 HID（设备管理器里的键鼠）：panel 上要能一眼看出"到底建起来没有"
+    const hidg = g.hid;
+    if (hidg) {
+      effEl.textContent += hidg.ready
+        ? ' · 虚拟HID=就绪（' + (hidg.keyboard || '?') + ' / ' + (hidg.mouse || '?') + '）'
+        : ' · 虚拟HID=未就绪' + (hidg.error ? '（' + String(hidg.error).slice(0, 40) + '）' : '');
+    }
     effEl.className = eff ? 'dim' : 'dim';
 
     const st = s.stats || {};
