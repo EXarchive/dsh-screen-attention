@@ -96,10 +96,11 @@ window.__ModuleLoader__.load({
   --sa-bad: #ff6b5e;
   --sa-line: rgba(127,127,127,.16);
   --sa-surface: rgba(127,127,127,.055);
-  position: relative; padding: 22px 26px 34px; width: 100%;
+  position: relative; padding: 22px 26px 34px;
+  width: 100%; min-width: 0; flex: 1 1 auto; align-self: stretch;
   height: 100%; max-height: 100%; overflow-y: auto; overflow-x: hidden;
   overscroll-behavior: contain; box-sizing: border-box; scrollbar-width: thin;
-  font-family: system-ui,-apple-system,"Segoe UI",sans-serif; font-size: 13px; color: var(--sa-fg);
+  font-family: system-ui,-apple-system,"Segoe UI",sans-serif; font-size: 13px; color: inherit;
   animation: sa-in .28s cubic-bezier(.2,.7,.3,1);
 }
 .sa-root::before{
@@ -132,7 +133,7 @@ window.__ModuleLoader__.load({
 .sa-refresh[disabled]{opacity:.4;cursor:default}
 
 /* 数据卡 */
-.sa-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:24px;max-width:900px}
+.sa-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:24px}
 .sa-stat{
   position:relative;padding:14px 15px 13px;border-radius:16px;overflow:hidden;
   background:linear-gradient(160deg,rgba(127,127,127,.10),rgba(127,127,127,.035) 60%);
@@ -153,7 +154,7 @@ window.__ModuleLoader__.load({
 .sa-led.bad{background:var(--sa-bad)}
 
 /* 分组 */
-.sa-groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:18px 20px;align-items:start}
+.sa-groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px 20px;align-items:start}
 .sa-groups > .sa-group{margin-bottom:0;min-width:0}
 .sa-group{animation:sa-in .34s cubic-bezier(.2,.7,.3,1)}
 .sa-ghead{display:flex;align-items:center;gap:8px;margin-bottom:9px}
