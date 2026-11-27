@@ -42,7 +42,8 @@ if (!base) {
 console.log('服务:', base)
 
 const schema0 = await fetch(base + '/api/schema').then((r) => r.json())
-const controls = schema0.controls || []
+// level 是虚拟档位项（不对应单个配置字段），写它会污染 control.json，跳过
+const controls = (schema0.controls || []).filter((c) => c.type !== 'level')
 console.log('控制项:', controls.length, '\n')
 
 const nextValue = (c, cur) => {
