@@ -211,7 +211,19 @@ window.__ModuleLoader__.load({
     }
 
     exports.apply = (ctx) => {
-      ctx.slots.register({ name: "settings.general.item", id: "dsh-screen-attention-panel" }, () => h(Panel))
+      // 必须包在 slots.inject 里：官方产物（dsh-client-ui-shortcuts）就是这么写的 ——
+      // ctx.slots.inject(name, () => ctx.slots.register({name, id, order, ...}, Comp))。
+      // 直接 slots.register 不会挂上（第一版就是这么写的，界面一直空着）。
+      ctx.slots.inject("settings.general.item", () =>
+        ctx.slots.register(
+          {
+            name: "settings.general.item",
+            id: "screen-attention",
+            order: 90, // 排在官方设置项后面
+          },
+          () => h(Panel),
+        ),
+      )
     }
     exports.inject = ["slots"]
 
