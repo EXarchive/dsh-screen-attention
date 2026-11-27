@@ -68,15 +68,15 @@ apply(ctx);
 // 3 本地模型门
 realCtl.write({ turbo: false, localModel: { enabled: false, maxSpeed: false } });
 await new Promise((r) => setTimeout(r, 350));   // 插件侧缓存 300ms，等它过期再读
-const vlm = await tools.get('saperm_vlm').execute({ prompt: 'test' });
+const vlm = await tools.get('saperm_look').execute({ mode: 'understand', prompt: 'test' });
 say({ step: 'vlm-gate', raw: vlm });
 chk('本地模型关闭 → VLM 工具 skipped', vlm && vlm.ok === false && vlm.reason === 'local-model-disabled', JSON.stringify(vlm).slice(0, 120));
-chk('skipped 时给替代工具指引', /saperm_see|saperm_recognize/.test(String(vlm && vlm.hint || '')), String(vlm && vlm.hint || '').slice(0, 50));
+chk('skipped 时给替代工具指引', /saperm_look|mode:\s*[\x27\x22]read/.test(String(vlm && vlm.hint || '')), String(vlm && vlm.hint || '').slice(0, 60));
 
 // turbo 也应该跳过 VLM
 realCtl.write({ turbo: true });
 await new Promise((r) => setTimeout(r, 350));
-const vlm2 = await tools.get('saperm_vlm').execute({ prompt: 'test' });
+const vlm2 = await tools.get('saperm_look').execute({ mode: 'understand', prompt: 'test' });
 chk('turbo 下 VLM 也 skipped', vlm2 && vlm2.ok === false && vlm2.reason === 'local-model-maxspeed', vlm2 && vlm2.reason);
 
 // 4 注入门

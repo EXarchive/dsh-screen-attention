@@ -352,6 +352,21 @@ function renderControls(c) {
       const n = document.createElement('input'); n.type = 'number'; n.value = v; n.min = s.min; n.max = s.max; n.step = s.step;
       const btn = document.createElement('button'); btn.textContent = '设'; btn.onclick = () => saveCtl(s.path, Number(n.value));
       row.append(mkLabel(s.label + (s.path === 'vision.budgetTokensPerMin' ? '（0=不限）' : '')), n, btn);
+    } else if (s.type === 'level') {
+      // 档位：一个下拉选整套字段（levels[i].set 一次写多个配置项）。
+      // 之前没有这个分支，perf 会掉进下面的 else，对 undefined 迭代 → 整个控制区报"读取失败"。
+      const sel = document.createElement('select');
+      sel.setAttribute('aria-label', s.label);
+      const curIdx = (s.levels || []).findIndex((l) => Object.entries(l.set || {}).every(([k, want]) => getPath(c, k) === want));
+      for (const lv of s.levels || []) {
+        const op = document.createElement('option');
+        op.value = String(lv.value);
+        op.textContent = lv.name + (lv.sub ? ' · ' + lv.sub : '');
+        if (lv.value === (s.levels[curIdx] || {}).value) op.selected = true;
+        sel.append(op);
+      }
+      sel.onchange = () => saveLevel(s, Number(sel.value));
+      row.append(mkLabel(s.label), sel);
     } else {
       const sel = document.createElement('select');
       for (const o of s.options) { const op = document.createElement('option'); op.value = o; op.textContent = o; if (o === v) op.selected = true; sel.append(op); }
@@ -368,6 +383,22 @@ function renderControls(c) {
 async function saveCtl(path, value) {
   try {
     const patch = {}; setPath(patch, path, value);
+    const r = await fetch('/api/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) });
+    const j = await r.json();
+    if (j.ok) renderControls(j.control);
+    else document.getElementById('ctlstatus').textContent = '保存失败: ' + (j.error || '');
+  } catch (e) {
+    document.getElementById('ctlstatus').textContent = '保存失败: ' + String(e.message || e);
+  }
+}
+
+// 档位保存：一次把 levels[i].set 里的多个字段合并进一个 patch
+async function saveLevel(s, idx) {
+  try {
+    const lv = (s.levels || [])[idx];
+    if (!lv || !lv.set) return;
+    const patch = {};
+    for (const [k, want] of Object.entries(lv.set)) setPath(patch, k, want);
     const r = await fetch('/api/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) });
     const j = await r.json();
     if (j.ok) renderControls(j.control);
