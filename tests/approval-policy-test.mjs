@@ -10,7 +10,7 @@ const tools = new Map()
 const hooks = {}
 const ctx = {
   tools: { register(d) { tools.set(d.name, d); return d } },
-  on(ev, fn) { hooks[ev] = fn },
+  on(ev, fn) { (hooks[ev] = hooks[ev] || []).push(fn) },
   effect(fn) { fn() },
   get(name) { return name === 'approval' ? approvalMock : undefined },
   agents: { currentInitiator: () => ({ id: 'a1', session: {} }), get: () => ({ id: 'a1', session: {} }) },
@@ -19,12 +19,20 @@ const ctx = {
 mod.apply(ctx)
 await new Promise(r => setTimeout(r, 800))
 
-const pre = hooks['tools/pre-execute']
+// DSH 的 tools/pre-execute 是 waterfall：可以有多个 handler 依次处理。
+// 这个插件注册了两个（index.js 输入门 + exam/tools.js 写文件门），
+// 之前 hooks[ev] = fn 只留下最后一个 → 拿到的是写文件门，测的就不是输入审批了。
+const preChain = hooks['tools/pre-execute'] || []
+const pre = (exec) => {
+  let i = 0
+  const next = () => (i < preChain.length ? preChain[i++](exec, next) : { kind: 'next' })
+  return next()
+}
 const next = () => ({ kind: 'next' })
 const agent = { id: 'a1', session: {} }
 
 function gate(toolName) {
-  return pre({ name: toolName, agent }, next)
+  return pre({ name: toolName, agent })
 }
 
 let pass = 0
@@ -47,7 +55,7 @@ ok('never: 观察类不受影响', gate('saperm_health').kind === 'next', gate('
 policy = 'ask'
 // 新会话（新 agent id）验证 ask 路径不受 never 阶段影响
 const agent2 = { id: 'a2', session: {} }
-const gate2 = (n) => pre({ name: n, agent: agent2 }, next)
+const gate2 = (n) => pre({ name: n, agent: agent2 })
 const st = await tools.get('saperm_status').execute({})
 ok('status 暴露 approvalPolicy(最近一次门控观测值)', ['ask', 'never'].includes(st.approvalPolicy), st.approvalPolicy)
 ok('ask: 新会话首次 click 需要审批', gate2('saperm_click').kind === 'ask', gate2('saperm_click'))
@@ -57,11 +65,14 @@ ok('ask: L3 仍需审批', gate2('saperm_doubleclick').kind === 'ask', gate2('sa
 // --- 场景 D：曾被拒绝后不得永久卡死（可重新审批）---
 policy = 'ask'
 const agent3 = { id: 'a3', session: {} }
-const gate3 = (n) => pre({ name: n, agent: agent3 }, next)
+const gate3 = (n) => pre({ name: n, agent: agent3 })
 // 第一次：发起审批
 ok('ask: 首次触发审批并进入待决', gate3('saperm_click').kind === 'ask', gate3('saperm_click'))
 // 模拟应答者返回拒绝
-hooks['tools/result']({ name: 'saperm_click', agent: agent3 }, { isError: true, error: 'the user rejected tool "saperm_click"' })
+// 模拟应答者返回拒绝（tools/result 也是 waterfall，可能有多个 handler，全部通知）
+for (const fn of hooks['tools/result'] || []) {
+  fn({ name: 'saperm_click', agent: agent3 }, { isError: true, error: 'the user rejected tool "saperm_click"' })
+}
 // 第二次：必须仍然可以重新发起审批，而不是永久 deny
 const retry = gate3('saperm_click')
 ok('ask: 被拒后仍可重新发起审批(不永久卡死)', retry.kind === 'ask', retry)
