@@ -1,4 +1,5 @@
 // AI 可读数据流（stream）专项测试
+import { existsSync } from 'node:fs'
 const mod = await import('file:///C:/Users/Administrator/PycharmProjects/dsh-screen-attention/permission-plugin/lib/index.js')
 const tools = new Map()
 const ctx = {
@@ -43,7 +44,10 @@ ok('单帧数据流体积远小于裸 JSON', streamBytes > 0 && (streamBytes / M
 const fileRes = await tools.get('saperm_stream').execute({ file: true })
 ok('latest.txt 已生成', !!fileRes.file && fsExists(fileRes.file), fileRes.file)
 
-function fsExists(p) { try { const fs = require('node:fs'); return fs.existsSync(p) } catch { return false } }
+function fsExists(p) {
+  // ESM 里没有全局 require —— 之前 try/catch 吞掉 ReferenceError，导致这条断言永远 false。
+  try { return existsSync(p) } catch { return false }
+}
 
 await tools.get('saperm_infer').execute({ action: 'stop' })
 await new Promise(r => setTimeout(r, 300))
@@ -53,3 +57,7 @@ ok('infer_stop 自动停流', health.stream && health.stream.running === false, 
 
 console.log('\n===== 数据流样例 =====\n' + (streamRes.text || '').split('\n').slice(-8).join('\n'))
 console.log('\nALL ' + pass + ' STREAM CHECKS PASSED')
+
+// 成功路径也要显式退出：这个测试启动了持续观察，有未清理的定时器/句柄，
+// 事件循环不会自己空，批量跑测试时会一直挂着（表现为"这个测试卡住了"）。
+process.exit(process.exitCode || 0)

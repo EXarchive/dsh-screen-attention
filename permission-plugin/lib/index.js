@@ -3304,7 +3304,38 @@ export function apply(ctx) {
         return { stopped: true, ...(summary || {}), file: streamLatest() }
       }
       const limit = clampInt(args.limit, 40, 1, 600)
-      if (args.file) return { file: streamLatest(), status: streamStatus() }
+      // file: true —— 把"最近 N 行"真正落到 stream-latest.txt 再返回路径。
+      // 之前只返回路径、从不写文件，用户拿到的是个 0 字节空文件（看着像功能可用，其实没有）。
+      if (args.file) {
+        const f = streamLatest()
+        let lines = 0
+        let srcFile = null
+        try {
+          const st0 = state.stream
+          let rows = st0 && st0.ring && st0.ring.length ? st0.ring.slice(-limit) : []
+          if (!rows.length) {
+            // 回退读磁盘：**不能只看"今天"**。streamDay 用 UTC，本地时间和 UTC 跨天时
+            // 会去找一个还没创建的日期文件（实测 8458 字节的数据在 27 号，而它去找 28 号）。
+            // 直接扫目录取最新那个 .jsonl 更稳。
+            const files = readdirSync(LOGS_DIR)
+              .filter((n) => /^stream-\d{4}-\d{2}-\d{2}\.jsonl$/.test(n))
+              .sort()
+            const latestDay = files.length ? files[files.length - 1] : null
+            if (latestDay) {
+              const dayFile = join(LOGS_DIR, latestDay)
+              srcFile = dayFile
+              rows = readFileSync(dayFile, 'utf8').trim().split('\n').filter(Boolean).slice(-limit)
+            }
+          }
+          const body = rows.map((r) => (typeof r === 'string' ? r : JSON.stringify(r))).join('\n')
+          mkdirSync(LOGS_DIR, { recursive: true })
+          writeFileSync(f, body ? body + '\n' : '')
+          lines = rows.length
+        } catch (e) {
+          return { ok: false, file: f, error: String((e && e.message) || e), status: streamStatus() }
+        }
+        return { ok: lines > 0, file: f, lines, from: srcFile || 'ring', status: streamStatus() }
+      }
       const st = state.stream
       let rows = []
       if (st && st.ring.length) rows = st.ring.slice()
