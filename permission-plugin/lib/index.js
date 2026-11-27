@@ -34,7 +34,7 @@ const HELPER_EXE =
   ].find((p) => { try { return existsSync(p) } catch { return false } })
     || join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe')
 
-const L2_TOOLS = ['saperm_press', 'saperm_click', 'saperm_scroll', 'saperm_type', 'saperm_hotkey', 'saperm_clipboard', 'saperm_activate', 'saperm_excel', 'saperm_fill', 'saperm_act', 'saperm_say', 'saperm_overlay', 'saperm_topmost', 'saperm_hid', 'saperm_stroke']
+const L2_TOOLS = ['saperm_press', 'saperm_click', 'saperm_scroll', 'saperm_type', 'saperm_hotkey', 'saperm_clipboard', 'saperm_activate', 'saperm_excel', 'saperm_fill', 'saperm_act', 'saperm_say', 'saperm_overlay', 'saperm_topmost', 'saperm_hid', 'saperm_stroke', 'saperm_invoke']
 const L3_TOOLS = ['saperm_drag', 'saperm_doubleclick']
 const INPUT_TOOLS = [...L2_TOOLS, ...L3_TOOLS]
 
@@ -4226,6 +4226,26 @@ export function apply(ctx) {
       const r = await helperCall('stroke', { hwnd, points: pts, gapMs: clampInt(args.gapMs, 6, 1, 200) }, 180000)
         .catch((e) => ({ done: false, error: String((e && e.message) || e) }));
       return { ok: !!(r && r.done), via: 'stroke', points: pts.length, ...r, onWindow };
+    },
+  })
+
+  register({
+    name: 'saperm_invoke',
+    description: '按文本触发控件的 UIA action（Invoke / Toggle / SelectionItem / Expand），**不用坐标、不移动鼠标**。当坐标被别的窗口挡住、或 s aper m_act 报 not-activated 时用它——这是唯一不依赖屏幕几何的点击方式。L2 输入',
+    parameters: {
+      type: 'object',
+      properties: {
+        hwnd: { type: 'integer', description: '目标窗口' },
+        name: { type: 'string', description: '控件文本（UIA name，如「⚙ 设置」）' },
+        action: { type: 'string', description: '指定 action（默认自动挑 Invoke → Toggle → SelectionItem → Expand）' },
+      },
+      required: ['hwnd', 'name'],
+    },
+    execute: async (args) => {
+      const r = await helperCall('uia_invoke', {
+        hwnd: args.hwnd, name: args.name, action: args.action || null,
+      }, 30000).catch((e) => ({ ok: false, error: String((e && e.message) || e) }));
+      return { ...r, ok: r && r.ok !== false && !r.error };
     },
   })
 
