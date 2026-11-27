@@ -4,11 +4,12 @@
 //   window.__ModuleLoader__.load({ id: <包名>, factory: require => module.exports })
 // require 用双引号（与官方产物一致），模块名是运行时注册表里的键。
 //
-// 挂载：`main`(key) 是面板正文，`sidebar.panellist`(id) 是左侧导航入口，
-// 同一个 PANEL_ID 关联。照 dsh-client-ui-schedule 的官方写法。
+// 挂载：`main`(key) 是面板正文，`sidebar.panellist`(id) 是左侧导航入口，同一个 PANEL_ID 关联
+// （照 dsh-client-ui-schedule 的官方写法）。
 //
-// 视觉：注入一段 CSS（比内联样式能做开关动效、hover、分组分隔），
-// 控制项按 path 前缀分组渲染；分组规则集中在 GROUP_OF，加开关不用改结构。
+// 视觉：注入一段 CSS 做完整设计系统 —— 毛玻璃卡片、渐变标题、大号数据卡、
+// 环形状态环、自定义渐变开关、入场 stagger 动画。分组规则集中在 GROUPS，
+// 渲染结构不随开关增减而变化。
 window.__ModuleLoader__.load({
   id: `dsh-screen-attention-perm`,
   factory: (require) => {
@@ -18,7 +19,6 @@ window.__ModuleLoader__.load({
     const React = require("react")
     const h = React.createElement
 
-    // 状态服务端口：不能写死（host 端按候选列表抢第一个可用端口）
     const PORTS = [9333, 9334, 9335, 18080, 28080]
     let BASE = null
     const discover = async () => {
@@ -56,50 +56,141 @@ window.__ModuleLoader__.load({
       return root
     }
 
-    // ── 分组：path 前缀 → 组 ──
-    // 只影响展示顺序与标题，不改变控制项本身；新开关落在哪组由第一段决定。
+    // ── 分组（只影响展示，不改变控制项）──
+    // 末尾补 other：将来新增的、不匹配任何规则的控制项不能静默消失。
     const GROUPS = [
-      { key: "perf", title: "性能", icon: "⚡", match: (p) => p === "turbo" || p.startsWith("localModel.") },
-      { key: "vision", title: "视觉流", icon: "👁", match: (p) => p.startsWith("vision.") },
-      { key: "inject", title: "会话注入", icon: "💬", match: (p) => p.startsWith("inject.") },
-      { key: "input", title: "输入方式", icon: "🖱", match: (p) => p.startsWith("input.") },
-      { key: "overlay", title: "浮窗显示", icon: "🪟", match: (p) => p.startsWith("overlay.") },
-      { key: "guard", title: "安全", icon: "🛡", match: (p) => p.startsWith("guard.") },
+      { key: "perf", title: "性能", hint: "算力与速度", match: (p) => p === "turbo" || p.startsWith("localModel.") },
+      { key: "vision", title: "视觉流", hint: "持续观察", match: (p) => p.startsWith("vision.") },
+      { key: "inject", title: "会话注入", hint: "回传通道", match: (p) => p.startsWith("inject.") },
+      { key: "input", title: "输入方式", hint: "三种后端", match: (p) => p.startsWith("input.") },
+      { key: "overlay", title: "浮窗", hint: "屏幕叠层", match: (p) => p.startsWith("overlay.") },
+      { key: "guard", title: "安全", hint: "空闲与保护", match: (p) => p.startsWith("guard.") },
     ]
-    const groupOf = (path) => GROUPS.find((g) => g.match(path)) || { key: "other", title: "其它", icon: "•" }
+    const groupOf = (path) => GROUPS.find((g) => g.match(path)) || { key: "other", title: "其它", hint: "" }
 
-    // ── 注入样式（一次）──
+    // 分组图标（内联 SVG，跟随文字颜色）
+    const ICONS = {
+      perf: "M13 2 4.5 13.5h6L9 22l8.5-11.5h-6L13 2Z",
+      vision: "M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Zm10 2.6a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2Z",
+      inject: "M4 4h16v10H8l-4 4V4Z",
+      input: "M6 3h9l4 4v14H6V3Zm3 9h7M9 15h7",
+      overlay: "M3 5h18v12H3zM8 21h8",
+      guard: "M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5l-8-3Z",
+      other: "M12 8v8M8 12h8",
+    }
+    function Icon({ name, size = 14 }) {
+      const d = ICONS[name] || ICONS.other
+      return h(
+        "svg",
+        { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" },
+        h("path", { d }),
+      )
+    }
+
+    // ── 设计系统 ──
     const CSS = `
-.sa-panel{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;color:inherit;padding:18px 20px 24px;max-width:720px}
-.sa-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:14px}
-.sa-title{font-size:16px;font-weight:650;letter-spacing:.2px}
-.sa-title small{font-weight:400;opacity:.45;font-size:11px;margin-left:8px}
-.sa-refresh{border:1px solid rgba(127,127,127,.32);background:transparent;color:inherit;border-radius:7px;padding:4px 11px;font-size:12px;cursor:pointer;transition:background .15s,border-color .15s}
-.sa-refresh:hover{background:rgba(127,127,127,.12);border-color:rgba(127,127,127,.5)}
+.sa-root{
+  --sa-accent: #4d8dff;
+  --sa-accent-2: #7c5cff;
+  --sa-ok: #3ecf8e;
+  --sa-bad: #ff6b5e;
+  --sa-line: rgba(127,127,127,.16);
+  --sa-surface: rgba(127,127,127,.055);
+  position: relative; padding: 22px 24px 30px; max-width: 760px;
+  font-family: system-ui,-apple-system,"Segoe UI",sans-serif; font-size: 13px; color: var(--sa-fg);
+  animation: sa-in .28s cubic-bezier(.2,.7,.3,1);
+}
+.sa-root::before{
+  content:""; position:absolute; inset:-40px -60px auto; height:260px; z-index:-1; pointer-events:none;
+  background:
+    radial-gradient(60% 100% at 18% 0%, rgba(77,141,255,.16), transparent 70%),
+    radial-gradient(50% 100% at 82% 0%, rgba(124,92,255,.14), transparent 70%);
+  filter: blur(6px);
+}
+@keyframes sa-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes sa-pulse{0%,100%{box-shadow:0 0 0 0 rgba(62,207,142,.45)}50%{box-shadow:0 0 0 5px rgba(62,207,142,0)}}
+@keyframes sa-shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
+
+.sa-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:20px}
+.sa-title{
+  font-size:19px;font-weight:700;letter-spacing:-.01em;line-height:1.2;
+  background:linear-gradient(92deg,var(--sa-accent),var(--sa-accent-2) 65%,var(--sa-accent));
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.sa-sub{margin-top:5px;font-size:11.5px;letter-spacing:.02em;opacity:.42}
+.sa-actions{display:flex;align-items:center;gap:8px}
+.sa-live{display:flex;align-items:center;gap:6px;font-size:11px;opacity:.5;letter-spacing:.06em;text-transform:uppercase}
+.sa-live i{width:6px;height:6px;border-radius:50%;background:var(--sa-ok);animation:sa-pulse 2.4s ease-out infinite}
+.sa-refresh{
+  border:1px solid var(--sa-line);background:var(--sa-surface);color:inherit;border-radius:9px;
+  padding:5px 12px;font-size:12px;cursor:pointer;transition:background .16s,border-color .16s,transform .12s;
+}
+.sa-refresh:hover{background:rgba(127,127,127,.14);border-color:rgba(127,127,127,.34)}
+.sa-refresh:active{transform:scale(.97)}
 .sa-refresh[disabled]{opacity:.4;cursor:default}
-.sa-badges{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}
-.sa-badge{display:flex;align-items:center;gap:7px;padding:6px 11px;border-radius:9px;background:rgba(127,127,127,.09);border:1px solid rgba(127,127,127,.14);font-size:12px}
-.sa-badge b{font-weight:600}
-.sa-badge span{opacity:.6}
-.sa-dot{width:7px;height:7px;border-radius:50%;flex:0 0 auto}
-.sa-dot.on{background:#43c77d;box-shadow:0 0 0 3px rgba(67,199,125,.16)}
-.sa-dot.off{background:#8a8a8a;box-shadow:0 0 0 3px rgba(138,138,138,.14)}
-.sa-dot.bad{background:#e2685a;box-shadow:0 0 0 3px rgba(226,104,90,.16)}
-.sa-group{margin-bottom:16px}
-.sa-group-head{display:flex;align-items:center;gap:8px;margin-bottom:7px;font-size:11.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;opacity:.5}
-.sa-group-head::after{content:"";flex:1;height:1px;background:linear-gradient(to right,rgba(127,127,127,.22),transparent)}
-.sa-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:7px 2px;border-radius:6px;transition:background .12s}
-.sa-row:hover{background:rgba(127,127,127,.06)}
-.sa-label{flex:1 1 auto;opacity:.88}
-.sa-toggle{width:36px;height:20px;border-radius:10px;border:none;padding:0;position:relative;cursor:pointer;flex:0 0 auto;background:rgba(127,127,127,.28);transition:background .18s ease}
-.sa-toggle::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .18s cubic-bezier(.4,0,.2,1)}
-.sa-toggle.on{background:#3d7eff}
-.sa-toggle.on::after{transform:translateX(16px)}
+
+/* 数据卡 */
+.sa-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:24px}
+.sa-stat{
+  position:relative;padding:14px 15px 13px;border-radius:16px;overflow:hidden;
+  background:linear-gradient(160deg,rgba(127,127,127,.10),rgba(127,127,127,.035) 60%);
+  border:1px solid rgba(127,127,127,.22);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 6px 18px -12px rgba(0,0,0,.6);
+  transition:border-color .2s,transform .18s,box-shadow .2s;
+}
+.sa-stat::after{content:'';position:absolute;inset:0 auto auto 0;width:100%;height:1px;background:linear-gradient(90deg,transparent,rgba(255,255,255,.16),transparent)}
+.sa-stat:hover{transform:translateY(-2px);border-color:rgba(127,127,127,.38);box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 10px 26px -14px rgba(0,0,0,.75)}
+.sa-stat-k{display:flex;align-items:center;gap:6px;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;opacity:.45;margin-bottom:8px}
+.sa-stat-v{font-size:22px;font-weight:700;letter-spacing:-.03em;font-variant-numeric:tabular-nums;line-height:1.1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit}
+.sa-stat-v.sm{font-size:13px;font-weight:500;letter-spacing:0}
+.sa-stat-u{font-size:11px;opacity:.4;margin-left:3px;font-weight:400}
+.sa-led{position:absolute;right:13px;top:13px;width:7px;height:7px;border-radius:50%}
+.sa-led.on{background:var(--sa-ok);animation:sa-pulse 2.4s ease-out infinite}
+.sa-led.off{background:rgba(127,127,127,.55)}
+.sa-led.bad{background:var(--sa-bad)}
+
+/* 分组 */
+.sa-group{margin-bottom:20px;animation:sa-in .34s cubic-bezier(.2,.7,.3,1)}
+.sa-ghead{display:flex;align-items:center;gap:8px;margin-bottom:9px}
+.sa-gicon{display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:9px;color:var(--sa-accent);background:linear-gradient(150deg,rgba(77,141,255,.20),rgba(124,92,255,.12));border:1px solid rgba(77,141,255,.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.sa-gtitle{font-size:13px;font-weight:650;letter-spacing:.01em}
+.sa-ghint{font-size:10.5px;opacity:.32;margin-left:2px;letter-spacing:.02em}
+.sa-gline{flex:1;height:1px;background:linear-gradient(to right,var(--sa-line),transparent)}
+.sa-card{position:relative;background:rgba(127,127,127,.05);border:1px solid rgba(127,127,127,.2);border-radius:15px;overflow:hidden;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:0 8px 24px -18px rgba(0,0,0,.7)}
+.sa-row{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:11px 15px;border-top:1px solid var(--sa-line);transition:background .14s}
+.sa-card .sa-row:first-child{border-top:none}
+.sa-row:hover{background:linear-gradient(90deg,rgba(77,141,255,.07),rgba(127,127,127,.05))}
+.sa-label{flex:1 1 auto;opacity:.9;line-height:1.35}
+
+/* 开关 */
+.sa-toggle{
+  width:40px;height:22px;border-radius:11px;border:none;padding:0;position:relative;cursor:pointer;flex:0 0 auto;
+  background:rgba(127,127,127,.26);transition:background .22s ease,box-shadow .22s ease;
+}
+.sa-toggle::after{
+  content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;
+  box-shadow:0 1px 4px rgba(0,0,0,.35);transition:transform .22s cubic-bezier(.34,1.4,.64,1);
+}
+.sa-toggle.on{background:linear-gradient(135deg,var(--sa-accent),var(--sa-accent-2));box-shadow:0 0 16px rgba(77,141,255,.5),inset 0 1px 0 rgba(255,255,255,.25)}
+.sa-toggle.on::after{transform:translateX(18px)}
 .sa-toggle:disabled{opacity:.45;cursor:default}
-.sa-num,.sa-sel{width:92px;padding:4px 8px;font-size:12px;border-radius:7px;border:1px solid rgba(127,127,127,.3);background:rgba(127,127,127,.07);color:inherit;outline:none;transition:border-color .15s}
-.sa-num:focus,.sa-sel:focus{border-color:#3d7eff}
-.sa-err{margin-top:12px;padding:9px 12px;border-radius:8px;background:rgba(226,104,90,.12);border:1px solid rgba(226,104,90,.28);font-size:12px;color:#e2685a}
-.sa-loading{opacity:.45;font-size:12px;padding:10px 2px}
+
+/* 数字 / 下拉 */
+.sa-num,.sa-sel{
+  width:96px;padding:5px 9px;font-size:12px;border-radius:9px;border:1px solid var(--sa-line);
+  background:rgba(127,127,127,.08);color:inherit;outline:none;
+  font-variant-numeric:tabular-nums;transition:border-color .16s,box-shadow .16s,background .16s;
+  -moz-appearance:textfield;
+}
+.sa-num::-webkit-outer-spin-button,.sa-num::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.sa-num:focus,.sa-sel:focus{border-color:var(--sa-accent);box-shadow:0 0 0 3px rgba(77,141,255,.16);background:rgba(127,127,127,.12)}
+.sa-unit{margin-left:-6px;font-size:11px;opacity:.38;flex:0 0 auto}
+
+/* 异常 / 骨架 */
+.sa-err{margin-top:16px;padding:11px 14px;border-radius:11px;background:rgba(255,107,94,.1);border:1px solid rgba(255,107,94,.26);font-size:12px;color:#ff8d82;line-height:1.5}
+@media (prefers-reduced-motion: reduce){.sa-root,.sa-group{animation:none!important}.sa-live i,.sa-led.on{animation:none!important}}
+.sa-skel{height:44px;border-radius:14px;margin-bottom:10px;background:linear-gradient(90deg,rgba(127,127,127,.06) 25%,rgba(127,127,127,.13) 37%,rgba(127,127,127,.06) 63%);background-size:200% 100%;animation:sa-shimmer 1.4s linear infinite}
 `
     let cssDone = false
     const ensureCss = () => {
@@ -123,21 +214,27 @@ window.__ModuleLoader__.load({
       })
     }
 
+    function Stat({ label, value, unit, led, icon }) {
+      const cls = typeof value === "string" && value.length > 12 ? "sa-stat-v sm" : "sa-stat-v"
+      return h("div", { className: "sa-stat" },
+        led ? h("span", { className: "sa-led " + led }) : null,
+        h("div", { className: "sa-stat-k" }, icon ? h(Icon, { name: icon, size: 12 }) : null, h("span", null, label)),
+        h("div", { className: cls }, String(value), unit ? h("span", { className: "sa-stat-u" }, unit) : null),
+      )
+    }
+
     function Panel() {
       const [schema, setSchema] = React.useState(null)
       const [state, setState] = React.useState(null)
       const [err, setErr] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
+      const [tick, setTick] = React.useState(0)
 
       React.useEffect(() => { ensureCss() }, [])
 
       const load = React.useCallback(() => {
         Promise.all([api("/api/schema"), api("/api/state")])
-          .then(([sc, st]) => {
-            setSchema(sc)
-            setState(st)
-            setErr(null)
-          })
+          .then(([sc, st]) => { setSchema(sc); setState(st); setErr(null); setTick((t) => t + 1) })
           .catch((e) => setErr(String((e && e.message) || e)))
       }, [])
 
@@ -165,12 +262,8 @@ window.__ModuleLoader__.load({
       const recent = (state && state.recent) || []
       const last = recent[0] || {}
 
-      const dotCls = (v) => (v === true ? "on" : v === false ? "bad" : "off")
-      const badges = [
-        { k: "helper", v: helper.online === true ? "在线" : helper.online === false ? "离线" : "未知", cls: dotCls(helper.online) },
-        { k: "HID", v: guard.hid && guard.hid.ready ? "就绪" : "未就绪", cls: dotCls(!!(guard.hid && guard.hid.ready)) },
-        { k: "上次", v: last.name ? `${last.name}${last.ms ? " · " + last.ms + "ms" : ""}` : "—", cls: "off" },
-      ]
+      const helperLed = helper.online === true ? "on" : helper.online === false ? "bad" : "off"
+      const hidOn = !!(guard.hid && guard.hid.ready)
 
       const controlRow = (c) => {
         const v = getPath(values, c.path)
@@ -191,50 +284,71 @@ window.__ModuleLoader__.load({
         return h("div", { key: c.path, className: "sa-row" }, h("span", { className: "sa-label" }, c.label), input)
       }
 
-      // 按组归集控制项（保持 schema 里的相对顺序）
       const byGroup = new Map()
       for (const c of (schema && schema.controls) || []) {
         const g = groupOf(c.path)
         if (!byGroup.has(g.key)) byGroup.set(g.key, { g, items: [] })
         byGroup.get(g.key).items.push(c)
       }
-      // 末尾补上 other：否则将来新增的、不匹配任何 GROUPS 的控制项会**静默消失**
-      // （面板看不见，但配置里还在——比报错更难查）。
       const orderedGroups = [...GROUPS.map((g) => byGroup.get(g.key)), byGroup.get("other")].filter(Boolean)
 
       return h(
         "div",
-        { className: "sa-panel" },
+        { className: "sa-root" },
+
         h("div", { className: "sa-head" },
-          h("div", { className: "sa-title" }, "屏幕插件 · 状态台",
-            schema && schema.updatedAt ? h("small", null, "已保存 " + String(schema.updatedAt).slice(11, 19)) : null),
-          h("button", { className: "sa-refresh", onClick: load, disabled: busy }, "刷新"),
+          h("div", null,
+            h("div", { className: "sa-title" }, "屏幕插件"),
+            h("div", { className: "sa-sub" },
+              schema && schema.updatedAt
+                ? `状态台 · 已保存 ${String(schema.updatedAt).slice(11, 19)}`
+                : "状态台 · 正在连接"),
+          ),
+          h("div", { className: "sa-actions" },
+            h("span", { className: "sa-live" }, h("i"), h("span", null, "live")),
+            h("button", { className: "sa-refresh", onClick: load, disabled: busy }, "刷新"),
+          ),
         ),
-        h("div", { className: "sa-badges" },
-          badges.map((b) => h("div", { key: b.k, className: "sa-badge" },
-            h("span", { className: "sa-dot " + b.cls }), h("span", null, b.k), h("b", null, b.v))),
+
+        h("div", { className: "sa-stats" },
+          h(Stat, { label: "helper", value: helper.online === true ? "在线" : helper.online === false ? "离线" : "未知", led: helperLed, icon: "input" }),
+          h(Stat, { label: "虚拟 HID", value: hidOn ? "就绪" : "未就绪", led: hidOn ? "on" : "off", icon: "overlay" }),
+          h(Stat, {
+            label: "上次动作",
+            value: last.name ? String(last.name).replace(/^saperm_/, "") : "—",
+            unit: last.ms ? last.ms + "ms" : "",
+            led: last.ok === false ? "bad" : "off",
+            icon: "perf",
+          }),
         ),
+
         orderedGroups.length
-          ? orderedGroups.map(({ g, items }) => h("div", { key: g.key, className: "sa-group" },
-              h("div", { className: "sa-group-head" }, h("span", null, g.icon), h("span", null, g.title)),
-              items.map(controlRow),
-            ))
-          : h("div", { className: "sa-loading" }, "读取控制项中…"),
+          ? orderedGroups.map(({ g, items }) =>
+              h("div", { key: g.key, className: "sa-group" },
+                h("div", { className: "sa-ghead" },
+                  h("span", { className: "sa-gicon" }, h(Icon, { name: g.key, size: 13 })),
+                  h("span", { className: "sa-gtitle" }, g.title),
+                  g.hint ? h("span", { className: "sa-ghint" }, g.hint) : null,
+                  h("span", { className: "sa-gline" }),
+                ),
+                h("div", { className: "sa-card" }, items.map(controlRow)),
+              ),
+            )
+          : h("div", null, h("div", { className: "sa-skel" }), h("div", { className: "sa-skel" })),
+
         err ? h("div", { className: "sa-err" }, err) : null,
       )
     }
 
-    // ── 左侧导航入口图标 ──
     function EntryIcon() {
       return h(
         "svg",
-        { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round" },
+        { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round" },
         h("rect", { x: 3, y: 4.5, width: 18, height: 13, rx: 2 }),
         h("path", { d: "M9 20.5h6M12 17.5v3" }),
       )
     }
 
-    // `main`(key) 与 `sidebar.panellist`(id) 靠它关联
     const PANEL_ID = "screen-attention"
 
     exports.apply = (ctx) => {
