@@ -36,38 +36,14 @@ function render(node) {
 }
 
 // ── 假数据（贴近真实 schema/state 形状）──
-const fakeSchema = {
-  ok: true,
-  updatedAt: new Date().toISOString(),
-  controls: [
-    { path: 'turbo', type: 'bool', label: '最大速度 / 不计 token' },
-    { path: 'localModel.enabled', type: 'bool', label: '启用本地模型 (VLM)' },
-    { path: 'localModel.maxSpeed', type: 'bool', label: '只看速度（跳过 VLM）' },
-    { path: 'vision.budgetTokensPerMin', type: 'num', label: '视觉流预算 token/分', min: 0, max: 60000, step: 500 },
-    { path: 'vision.intervalMs', type: 'num', label: '视觉流间隔 ms', min: 800, max: 60000, step: 100 },
-    { path: 'vision.frames', type: 'num', label: '每次拼帧数', min: 1, max: 12, step: 1 },
-    { path: 'vision.quality', type: 'sel', label: '清晰度', options: ['low', 'standard', 'high', 'ultra'] },
-    { path: 'vision.onlyChanges', type: 'bool', label: '只在有变化时发图' },
-    { path: 'inject.enabled', type: 'bool', label: '允许自动注入会话' },
-    { path: 'inject.wake', type: 'bool', label: '注入立刻唤醒（打断）' },
-    { path: 'input.uia', type: 'bool', label: '允许 UIA 后台点击' },
-    { path: 'input.native', type: 'bool', label: '允许原生鼠标 (SendInput)' },
-    { path: 'input.driver', type: 'bool', label: '走虚拟 HID 设备（需装驱动）' },
-    { path: 'overlay.enabled', type: 'bool', label: '显示浮窗' },
-    { path: 'overlay.focusBox', type: 'bool', label: '画焦点红框' },
-    { path: 'guard.requireIdleMs', type: 'num', label: '用户空闲阈值 ms', min: 0, max: 10000, step: 100 },
-  ],
-  values: {
-    turbo: true,
-    localModel: { enabled: true, maxSpeed: false },
-    vision: { budgetTokensPerMin: 6000, intervalMs: 3000, frames: 4, quality: 'high', onlyChanges: true },
-    inject: { enabled: true, wake: false },
-    input: { uia: false, native: true, driver: true },
-    overlay: { enabled: false, focusBox: false },
-    guard: { requireIdleMs: 1500 },
-  },
-}
-const fakeState = {
+let fakeSchema = { ok: true, updatedAt: new Date().toISOString(), controls: [], values: {} }
+try {
+  const r = await fetch('http://127.0.0.1:9333/api/schema', { signal: AbortSignal.timeout(1500) })
+  fakeSchema = await r.json()
+  console.log('预览用真实 schema：', fakeSchema.controls.length, '项')
+} catch {
+  console.log('服务没在跑，用空 schema')
+}const fakeState = {
   helper: { online: true },
   guard: { hid: { ready: true, keyboard: 'hp-usb-keyboard', mouse: 'logitech-usb-optical-mouse' } },
   recent: [{ name: 'saperm_click', ms: 511, ok: true }],
