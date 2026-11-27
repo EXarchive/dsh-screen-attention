@@ -59,7 +59,7 @@ window.__ModuleLoader__.load({
     // ── 分组（只影响展示，不改变控制项）──
     // 末尾补 other：将来新增的、不匹配任何规则的控制项不能静默消失。
     const GROUPS = [
-      { key: "perf", title: "性能", hint: "算力与速度", match: (p) => p === "turbo" || p.startsWith("localModel.") },
+      { key: "perf", title: "性能", hint: "算力与速度", match: (p) => p === "perf" || p === "turbo" || p.startsWith("localModel.") },
       { key: "vision", title: "视觉流", hint: "持续观察", match: (p) => p.startsWith("vision.") },
       { key: "inject", title: "会话注入", hint: "回传通道", match: (p) => p.startsWith("inject.") },
       { key: "input", title: "输入方式", hint: "三种后端", match: (p) => p.startsWith("input.") },
@@ -96,7 +96,7 @@ window.__ModuleLoader__.load({
   --sa-bad: #ff6b5e;
   --sa-line: rgba(127,127,127,.16);
   --sa-surface: rgba(127,127,127,.055);
-  position: relative; padding: 22px 24px 30px; max-width: 760px;
+  position: relative; padding: 22px 26px 34px; width: 100%;
   height: 100%; max-height: 100%; overflow-y: auto; overflow-x: hidden;
   overscroll-behavior: contain; box-sizing: border-box; scrollbar-width: thin;
   font-family: system-ui,-apple-system,"Segoe UI",sans-serif; font-size: 13px; color: var(--sa-fg);
@@ -132,7 +132,7 @@ window.__ModuleLoader__.load({
 .sa-refresh[disabled]{opacity:.4;cursor:default}
 
 /* 数据卡 */
-.sa-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:24px}
+.sa-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:24px;max-width:900px}
 .sa-stat{
   position:relative;padding:14px 15px 13px;border-radius:16px;overflow:hidden;
   background:linear-gradient(160deg,rgba(127,127,127,.10),rgba(127,127,127,.035) 60%);
@@ -153,7 +153,9 @@ window.__ModuleLoader__.load({
 .sa-led.bad{background:var(--sa-bad)}
 
 /* 分组 */
-.sa-group{margin-bottom:20px;animation:sa-in .34s cubic-bezier(.2,.7,.3,1)}
+.sa-groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:18px 20px;align-items:start}
+.sa-groups > .sa-group{margin-bottom:0;min-width:0}
+.sa-group{animation:sa-in .34s cubic-bezier(.2,.7,.3,1)}
 .sa-ghead{display:flex;align-items:center;gap:8px;margin-bottom:9px}
 .sa-gicon{display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:9px;color:var(--sa-accent);background:linear-gradient(150deg,rgba(77,141,255,.20),rgba(124,92,255,.12));border:1px solid rgba(77,141,255,.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
 .sa-gtitle{font-size:13px;font-weight:650;letter-spacing:.01em}
@@ -201,6 +203,11 @@ window.__ModuleLoader__.load({
 /* 异常 / 骨架 */
 .sa-err{margin-top:16px;padding:11px 14px;border-radius:11px;background:rgba(255,107,94,.1);border:1px solid rgba(255,107,94,.26);font-size:12px;color:#ff8d82;line-height:1.5}
 @media (prefers-reduced-motion: reduce){.sa-root,.sa-group{animation:none!important}.sa-live i,.sa-led.on{animation:none!important}}
+.sa-scale{display:flex;gap:14px;margin-top:7px;font-size:10.5px;line-height:1.35}
+.sa-scale-i{flex:1;opacity:.32;transition:opacity .18s}
+.sa-scale-i.on{opacity:.95}
+.sa-scale-i b{font-weight:600;display:block}
+.sa-scale-i em{font-style:normal;font-size:10px;opacity:.62}
 .sa-skel{height:44px;border-radius:14px;margin-bottom:10px;background:linear-gradient(90deg,rgba(127,127,127,.06) 25%,rgba(127,127,127,.13) 37%,rgba(127,127,127,.06) 63%);background-size:200% 100%;animation:sa-shimmer 1.4s linear infinite}
 `
     let cssDone = false
@@ -267,6 +274,19 @@ window.__ModuleLoader__.load({
           .finally(() => setBusy(false))
       }
 
+      // 一次写多个字段（档位滑块改一项要同时写 turbo / localModel.* 几个字段）
+      const patchMany = (obj) => {
+        setBusy(true)
+        api("/api/control", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(obj),
+        })
+          .then((r) => { if (r && r.ok === false) setErr(JSON.stringify(r)); else load() })
+          .catch((e) => setErr(String((e && e.message) || e)))
+          .finally(() => setBusy(false))
+      }
+
       const values = (schema && schema.values) || {}
       const guard = (state && state.guard) || {}
       const helper = (state && state.helper) || {}
@@ -278,6 +298,43 @@ window.__ModuleLoader__.load({
 
       const controlRow = (c) => {
         const v = getPath(values, c.path)
+
+        // level：档位滑块。用于「几个 bool 其实是同一条降级链」的场景——
+        // 独立开关看不出它们的关系，档位一眼就懂。改动时一次写 levels[i].set 的全部字段。
+        if (c.type === "level") {
+          const idx = (c.levels || []).findIndex((l) =>
+            Object.entries(l.set || {}).every(([k, want]) => getPath(values, k) === want),
+          )
+          const cur = idx >= 0 ? idx : 0
+          const lv = (c.levels || [])[cur] || {}
+          const applyLevel = (i) => {
+            const patch = {}
+            for (const [k, want] of Object.entries((c.levels || [])[i].set || {})) {
+              Object.assign(patch, setPath(k, want))
+            }
+            patchMany(patch)
+          }
+          return h("div", { key: c.path, className: "sa-row col" },
+            h("div", { className: "sa-row-top" },
+              h("span", { className: "sa-label" }, c.label),
+              h("span", { className: "sa-val" }, String(lv.name || "")),
+            ),
+            c.desc ? h("div", { className: "sa-desc" }, c.desc) : null,
+            h("input", {
+              className: "sa-range", type: "range",
+              min: 0, max: (c.levels || []).length - 1, step: 1,
+              value: cur, disabled: busy,
+              onChange: (e) => applyLevel(Number(e.target.value)),
+            }),
+            h("div", { className: "sa-scale" },
+              (c.levels || []).map((l, i) =>
+                h("span", { key: l.value ?? i, className: "sa-scale-i" + (i === cur ? " on" : "") },
+                  h("b", null, l.name), l.sub ? h("em", null, l.sub) : null),
+              ),
+            ),
+          )
+        }
+
         // bool：一行搞定（标签 + 开关）
         if (c.type === "bool") {
           return h("div", { key: c.path, className: "sa-row col" },
@@ -317,7 +374,7 @@ window.__ModuleLoader__.load({
       }
 
       const byGroup = new Map()
-      for (const c of (schema && schema.controls) || []) {
+      for (const c of ((schema && schema.controls) || []).filter((x) => !x.hidden)) {
         const g = groupOf(c.path)
         if (!byGroup.has(g.key)) byGroup.set(g.key, { g, items: [] })
         byGroup.get(g.key).items.push(c)
@@ -355,7 +412,7 @@ window.__ModuleLoader__.load({
         ),
 
         orderedGroups.length
-          ? orderedGroups.map(({ g, items }) =>
+          ? h("div", { className: "sa-groups" }, orderedGroups.map(({ g, items }) =>
               h("div", { key: g.key, className: "sa-group" },
                 h("div", { className: "sa-ghead" },
                   h("span", { className: "sa-gicon" }, h(Icon, { name: g.key, size: 13 })),
@@ -365,8 +422,8 @@ window.__ModuleLoader__.load({
                 ),
                 h("div", { className: "sa-card" }, items.map(controlRow)),
               ),
-            )
-          : h("div", null, h("div", { className: "sa-skel" }), h("div", { className: "sa-skel" })),
+            ))
+          : h("div", { className: "sa-groups" }, h("div", null, h("div", { className: "sa-skel" }), h("div", { className: "sa-skel" }))),
 
         err ? h("div", { className: "sa-err" }, err) : null,
       )

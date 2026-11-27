@@ -107,7 +107,7 @@ const html = `<!doctype html>
 <style>
   html,body{margin:0;padding:0;background:#14161c;color:#e6e8ee}
   body{display:flex;justify-content:center;min-height:100vh}
-  .wrap{width:100%;max-width:820px;padding:10px 0 40px}
+  .wrap{width:100%;padding:0}
 ${css}
 </style></head>
 <body><div class="wrap">${body}</div></body></html>`
