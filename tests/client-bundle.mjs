@@ -48,17 +48,18 @@ let injectedAs = null
 if (ex && typeof ex.apply === 'function') {
   ex.apply({
     slots: {
-      inject(name, fn) { injectedAs = name; fn() },
+      inject(name, fn) { injectedAs = injectedAs || []; injectedAs.push(name); fn() },
       register(opts, comp) {
-        registered = { opts, comp }
+        registered = registered || []; registered.push({ opts, comp })
       },
     },
   })
 }
-ok.push(['apply 用 slots.inject 包裹', injectedAs === 'settings.general.item'])
+ok.push(['apply 用 slots.inject 包裹', Array.isArray(injectedAs) && injectedAs.length === 2])
 ok.push(['apply 注册了 slot', !!registered])
-ok.push(['slot 名是 settings.general.item', registered && registered.opts.name === 'settings.general.item'])
-ok.push(['slot 提供组件函数', registered && typeof registered.comp === 'function'])
+ok.push(['注册了 main（面板正文）', registered && registered.some(r => r.opts.name === 'main' && r.opts.key === 'screen-attention')])
+ok.push(['注册了 sidebar.panellist（左栏入口）', registered && registered.some(r => r.opts.name === 'sidebar.panellist' && r.opts.id === 'screen-attention')])
+ok.push(['每处都提供了组件函数', registered && registered.every(r => typeof r.comp === 'function')])
 
 let pass = true
 for (const [name, cond] of ok) {

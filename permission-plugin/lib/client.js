@@ -210,18 +210,35 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // ── 入口图标（左侧导航列表里显示的）──
+    function EntryIcon() {
+      return h(
+        "svg",
+        { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round" },
+        h("rect", { x: 3, y: 4.5, width: 18, height: 13, rx: 2 }),
+        h("path", { d: "M9 20.5h6M12 17.5v3" }),
+      )
+    }
+
+    // 面板 id：`main`(key) 与 `sidebar.panellist`(id) 靠它关联 ——
+    // 照 dsh-client-ui-schedule 的官方写法：正文挂 `main`+key，入口挂 `sidebar.panellist`+id+label。
+    const PANEL_ID = "screen-attention"
+
     exports.apply = (ctx) => {
-      // 必须包在 slots.inject 里：官方产物（dsh-client-ui-shortcuts）就是这么写的 ——
-      // ctx.slots.inject(name, () => ctx.slots.register({name, id, order, ...}, Comp))。
-      // 直接 slots.register 不会挂上（第一版就是这么写的，界面一直空着）。
-      ctx.slots.inject("settings.general.item", () =>
+      // 1) 面板正文
+      ctx.slots.inject("main", () =>
+        ctx.slots.register({ name: "main", key: PANEL_ID }, () => h(Panel)),
+      )
+      // 2) 左侧导航入口（图标 + 标签）
+      ctx.slots.inject("sidebar.panellist", () =>
         ctx.slots.register(
           {
-            name: "settings.general.item",
-            id: "screen-attention",
-            order: 90, // 排在官方设置项后面
+            name: "sidebar.panellist",
+            id: PANEL_ID,
+            order: 55,
+            label: () => "屏幕插件",
           },
-          () => h(Panel),
+          EntryIcon,
         ),
       )
     }
