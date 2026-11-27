@@ -18,6 +18,10 @@
 | **虚拟 HID** | HIDMaestro 建的**设备管理器里真实存在的**键盘/鼠标（UMDF2 + 本机自签证书） |
 | **注入后端** | 三种：`uia`（后台 Invoke，不动鼠标）→ `native`（SendInput）→ `driver`（虚拟 HID） |
 | **强/弱证据** | 强 = 业务真值（`expect` 文本、UIA 状态）；弱 = 画面变化（返回里标 `weak:true`） |
+| **档位（level）** | 性能档位：`极速` / `快速` / `完整`。一个滑块同时写 `turbo` + `localModel.*` 三个字段，因为它们是同一条降级链，独立开关看不出关系 |
+| **总闸 `turbo`** | 最省模式：跳过 VLM 与场景分析，只用截图 + 本地 OCR；打开时 `look({mode:'auto'})` 直接降 `read`，返回 `why: 'turbo-skips-vlm'` |
+| **控制项（CTL_SCHEMA）** | 面板上的开关/滑块/下拉。schema 只有一份（`status-server.mjs`），面板与插件都从它渲染/校验 |
+| **跳过（skipped）** | 命令因控制面关闭而不执行，返回 `{ok:false, skipped:true, reason:'…'}`。**跳过时不要改任何状态**（曾把 `overlayOpen` 污染成 true） |
 
 ## 参数命名约定
 
