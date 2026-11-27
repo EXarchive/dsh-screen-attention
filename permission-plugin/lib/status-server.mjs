@@ -39,8 +39,6 @@ const CTL_SCHEMA = [
   { path: 'input.driver', type: 'bool', label: '走虚拟 HID 设备（需装驱动）' },
   { path: 'overlay.enabled', type: 'bool', label: '显示浮窗' },
   { path: 'overlay.focusBox', type: 'bool', label: '画焦点红框' },
-  { path: 'exam.preferUia', type: 'bool', label: '答题优先 UIA' },
-  { path: 'exam.bankWrite', type: 'bool', label: '允许写题库' },
   { path: 'guard.requireIdleMs', type: 'num', label: '用户空闲阈值 ms', min: 0, max: 10000, step: 100 },
 ];
 
@@ -270,8 +268,6 @@ const CTL_SCHEMA = [
   { path: 'input.driver', type: 'bool', label: '走虚拟 HID 设备（需装驱动）' },
   { path: 'overlay.enabled', type: 'bool', label: '显示浮窗' },
   { path: 'overlay.focusBox', type: 'bool', label: '画焦点红框' },
-  { path: 'exam.preferUia', type: 'bool', label: '答题优先 UIA' },
-  { path: 'exam.bankWrite', type: 'bool', label: '允许写题库' },
   { path: 'guard.requireIdleMs', type: 'num', label: '用户空闲阈值 ms', min: 0, max: 10000, step: 100 },
 ];
 const getPath = (o, p) => p.split('.').reduce((a, k) => (a == null ? undefined : a[k]), o);
