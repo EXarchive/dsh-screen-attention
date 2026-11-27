@@ -46,7 +46,13 @@ try {
 }const fakeState = {
   helper: { online: true },
   guard: { hid: { ready: true, keyboard: 'hp-usb-keyboard', mouse: 'logitech-usb-optical-mouse' } },
-  recent: [{ name: 'saperm_click', ms: 511, ok: true }],
+  recent: [
+    { at: '2026-11-27T12:03:45Z', name: 'saperm_look', ms: 412, ok: true },
+    { at: '2026-11-27T12:03:41Z', name: 'saperm_click', ms: 511, ok: true },
+    { at: '2026-11-27T12:03:38Z', name: 'saperm_invoke', ms: 88, ok: false },
+    { at: '2026-11-27T12:03:33Z', name: 'saperm_preflight', ms: 205, ok: true },
+    { at: '2026-11-27T12:03:29Z', name: 'saperm_stroke', ms: 1902, ok: true },
+  ],
 }
 
 // ── 假 React 实现 ──

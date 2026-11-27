@@ -209,6 +209,14 @@ window.__ModuleLoader__.load({
 .sa-scale-i.on{opacity:.95}
 .sa-scale-i b{font-weight:600;display:block}
 .sa-scale-i em{font-style:normal;font-size:10px;opacity:.62}
+.sa-recent{margin-top:22px}
+.sa-recent .sa-card{padding:4px 0}
+.sa-ev{display:grid;grid-template-columns:64px 1fr 64px 8px;align-items:center;gap:12px;padding:7px 15px;font-size:12px;border-top:1px solid var(--sa-line)}
+.sa-ev .sa-dot{justify-self:end}
+.sa-ev:first-child{border-top:none}
+.sa-ev-t{opacity:.42;font-variant-numeric:tabular-nums;font-size:11px}
+.sa-ev-n{font-weight:500}
+.sa-ev-ms{opacity:.45;font-variant-numeric:tabular-nums;font-size:11px}
 .sa-skel{height:44px;border-radius:14px;margin-bottom:10px;background:linear-gradient(90deg,rgba(127,127,127,.06) 25%,rgba(127,127,127,.13) 37%,rgba(127,127,127,.06) 63%);background-size:200% 100%;animation:sa-shimmer 1.4s linear infinite}
 `
     let cssDone = false
@@ -425,6 +433,28 @@ window.__ModuleLoader__.load({
               ),
             ))
           : h("div", { className: "sa-groups" }, h("div", null, h("div", { className: "sa-skel" }), h("div", { className: "sa-skel" }))),
+
+        // 最近动作：state.recent 里保留多条，之前只显示了第一条，看不出行为历史
+        recent.length
+          ? h("div", { className: "sa-group sa-recent" },
+              h("div", { className: "sa-ghead" },
+                h("span", { className: "sa-gicon" }, h(Icon, { name: "other", size: 13 })),
+                h("span", { className: "sa-gtitle" }, "最近动作"),
+                h("span", { className: "sa-ghint" }, "最新 " + Math.min(recent.length, 8) + " 条"),
+                h("span", { className: "sa-gline" }),
+              ),
+              h("div", { className: "sa-card" },
+                recent.slice(0, 8).map((ev, i) =>
+                  h("div", { key: i, className: "sa-ev" },
+                    h("span", { className: "sa-ev-t" }, String(ev.at || "").slice(11, 19) || "—"),
+                    h("span", { className: "sa-ev-n" }, String(ev.name || ev.kind || "?").replace(/^saperm_/, "")),
+                    h("span", { className: "sa-ev-ms" }, ev.ms ? ev.ms + "ms" : ""),
+                    h("span", { className: "sa-dot " + (ev.ok === false ? "bad" : "on") }),
+                  ),
+                ),
+              ),
+            )
+          : null,
 
         err ? h("div", { className: "sa-err" }, err) : null,
       )
