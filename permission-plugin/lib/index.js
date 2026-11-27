@@ -3757,6 +3757,8 @@ export function apply(ctx) {
       return {
         ok: true, tier, why, cost: TIER_COST.peek, ms: Date.now() - t0All,
         note: '只截图不解析（最省）',
+        // 透传来源（focus:user / explicit / fullscreen）：调用方能知道这张图是"按谁的要求"看的
+        from: sgP.from,
         path: pathP, rect: { x: sgP.opts.x || 0, y: sgP.opts.y || 0, w: shotP.bw || shotP.w, h: shotP.bh || shotP.h },
         imageW: shotP.bw || shotP.w, imageH: shotP.bh || shotP.h,
       }

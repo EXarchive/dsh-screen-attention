@@ -47,13 +47,18 @@ const set = await tools.get('saperm_focus').execute({ action: 'set', ...USER_REC
 say({ step: 'set-user', ok: set.ok, rect: set.current && set.current.rect, source: set.current && set.current.source });
 chk('set(user) 写入成功', set.ok === true && set.current.source === 'user');
 
-const g1 = await tools.get('saperm_glance').execute({ maxW: 420 });
+const g1 = await tools.get('saperm_look').execute({ mode: 'peek', maxW: 420 });
 say({ step: 'glance-after-user', rect: g1.rect, from: g1.from });
 chk('观察类工具自动看「人指定的区域」', g1.from === 'focus:user', `from=${g1.from} rect=${JSON.stringify(g1.rect)}`);
-chk('区域与指定的一致', g1.rect && g1.rect.w === USER_RECT.w && g1.rect.h === USER_RECT.h, JSON.stringify(g1.rect));
+// maxW 会等比缩小图片，位置必须一致、宽高按同一比例缩放
+chk('区域起点的与指定的一致', g1.rect && g1.rect.x === USER_RECT.x && g1.rect.y === USER_RECT.y, JSON.stringify(g1.rect));
+{
+  const k = g1.rect.w / USER_RECT.w;
+  chk('区域宽高等比一致', Math.abs(k - g1.rect.h / USER_RECT.h) < 0.05, `k=${k.toFixed(3)} rect=${JSON.stringify(g1.rect)}`);
+}
 
 // 显式坐标必须压过焦点
-const g2 = await tools.get('saperm_glance').execute({ x: 10, y: 20, w: 200, h: 100, maxW: 300 });
+const g2 = await tools.get('saperm_look').execute({ mode: 'peek', x: 10, y: 20, w: 200, h: 100, maxW: 300 });
 say({ step: 'explicit-wins', rect: g2.rect, from: g2.from });
 chk('显式坐标优先级更高', g2.from === 'explicit' && g2.rect.w === 200, `from=${g2.from}`);
 
@@ -64,7 +69,7 @@ chk('显式坐标优先级更高', g2.from === 'explicit' && g2.rect.w === 200, 
   if (j.history && j.history[0]) j.history[0].ts = Date.now() - 61_000;
   writeFileSync(FOCUS, JSON.stringify(j), 'utf8');
   await new Promise((r) => setTimeout(r, 350));   // 让 control/focus 缓存过期
-  const g3 = await tools.get('saperm_glance').execute({ maxW: 300 });
+  const g3 = await tools.get('saperm_look').execute({ mode: 'peek', maxW: 300 });
   say({ step: 'stale-user', rect: g3.rect, from: g3.from });
   chk('人指定超过 60s 不再劫持观察', g3.from !== 'focus:user', 'from=' + g3.from);
 }
@@ -73,7 +78,7 @@ chk('显式坐标优先级更高', g2.from === 'explicit' && g2.rect.w === 200, 
 await tools.get('saperm_focus').execute({ action: 'clear' });
 const aiSet = await tools.get('saperm_focus').execute({ action: 'set', x: 200, y: 200, w: 400, h: 240, label: 'AI 上次看的', source: 'ai' });
 chk('set(ai) 写入成功', aiSet.ok === true && aiSet.current.source === 'ai');
-const g4 = await tools.get('saperm_glance').execute({ maxW: 300 });
+const g4 = await tools.get('saperm_look').execute({ mode: 'peek', maxW: 300 });
 say({ step: 'reuse-ai-focus', rect: g4.rect, from: g4.from });
 chk('AI 上次的区域被复用（省 token）', g4.from === 'focus:ai', 'from=' + g4.from);
 
