@@ -1,0 +1,14 @@
+fix(test): shared-buffer-smoke 改用 look（recognize/see/vision 已并入并删除）
+
+慢消费者回归测试原本逐个调 saperm_recognize / saperm_see / saperm_vision，
+这三个工具在收敛时合并进 look 后删除了，测试一直报 undefined.execute。
+
+改成 look 的 read / understand / peek 三档 + animeface / char，语义等价：
+
+  ocr(recognize full)  -> look({mode:'read'})
+  scene(via see)       -> look({mode:'understand', prompt:'画面场景类别'})
+  detect(via see)      -> saperm_animeface
+  screenshot->jpeg     -> look({mode:'peek'})
+  vision vlm           -> look({mode:'understand'})
+
+仍在 60fps 采集同时跑，结果 PASS (all slow consumers ok under 60fps capture)。

@@ -8,8 +8,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms))
 await sleep(1200)
 
 const F = tools.get('saperm_frames')
-const V = tools.get('saperm_vision')
-const see = tools.get('saperm_see')
+const look = tools.get('saperm_look')
 await F.execute({ action: 'start', fps: 60 })
 await sleep(600)
 console.log('frames running:', JSON.stringify((await F.execute({ action: 'stats' })).loops))
@@ -25,13 +24,13 @@ const time = async (label, fn) => {
   }
 }
 // 慢消费者：都用全屏 = 与采集同尺寸，正是以前会互相覆写的那条路径
-await time('ocr(recognize full)', () => tools.get('saperm_recognize').execute({ full: true, maxTexts: 30 }))
+await time('ocr(look read)', () => look.execute({ mode: 'read' }))
 await time('char.match', () => tools.get('saperm_char').execute({ action: 'match' }))
 await time('animeface', () => tools.get('saperm_animeface').execute({}))
-await time('scene(via see)', () => see.execute({ full: true, text: false, scene: true, show: false }))
-await time('detect(via see)', () => see.execute({ full: true, text: false, objects: true, show: false }))
-await time('screenshot->jpeg', () => V.execute({ engine: 'ocr', full: true, maxTexts: 5 }))
-await time('vision vlm', () => V.execute({ engine: 'vlm', full: true, maxTokens: 24 }))
+await time('scene(look understand)', () => look.execute({ mode: 'understand', prompt: '画面场景类别', maxTokens: 24, show: false }))
+await time('detect(animeface)', () => tools.get('saperm_animeface').execute({}))
+await time('screenshot->jpeg', () => look.execute({ mode: 'peek' }))
+await time('vision vlm', () => look.execute({ mode: 'understand', prompt: '一句话描述', maxTokens: 24, show: false }))
 const st = await F.execute({ action: 'stats' })
 await F.execute({ action: 'stop' })
 
