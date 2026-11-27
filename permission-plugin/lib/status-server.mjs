@@ -404,6 +404,39 @@ const server = createServer((req, res) => {
   try {
     // CORS 预检：浏览器半身在 DSH 页面里 POST /api/control 前会先发 OPTIONS
     if (req.method === 'OPTIONS') { json(204, {}); return }
+    // SSE：状态变化即时推送。面板之前靠 4 秒轮询，动作做完要等最多 4 秒才看到。
+    // 1.5s 心跳足够（状态文件更新频率本来就不高），客户端断线自动重连。
+    if (url.pathname === '/api/stream') {
+      const origin = (() => {
+        try {
+          const o = req.headers.origin || ''
+          return /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(o) ? o : 'http://127.0.0.1:3080'
+        } catch { return 'http://127.0.0.1:3080' }
+      })()
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+        'access-control-allow-origin': origin,
+        vary: 'origin',
+      })
+      const push = () => {
+        try {
+          const st = readJson(stateFile, null) || {}
+          const ctl = readControl()
+          res.write('data: ' + JSON.stringify({ state: st, values: ctl }) + '\n\n')
+        } catch (e) {
+          try { res.write('event: error\ndata: ' + JSON.stringify({ error: String(e.message || e) }) + '\n\n') } catch { }
+        }
+      }
+      push()
+      const iv = setInterval(push, 1500)
+      const stop = () => { clearInterval(iv); try { res.end() } catch { } }
+      req.on('close', stop)
+      req.on('error', stop)
+      return
+    }
     if (url.pathname === '/' || url.pathname === '/index.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       return res.end(PAGE);
