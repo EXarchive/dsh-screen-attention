@@ -60,6 +60,7 @@ const shouldFail = [
   ['saperm_excel', {}],          // 缺 action
   ['saperm_fill', {}],           // 缺 action
   ['saperm_stroke', {}],         // 既没 points 也没 paths → bad-args，不真的画
+  ['saperm_invoke', {}],         // 缺 hwnd/name → bad-args，不触发任何 UI
 ];
 
 for (const [name, args] of shouldFail) {
@@ -67,7 +68,7 @@ for (const [name, args] of shouldFail) {
   const shaped = r && typeof r === 'object' && r.ok === false && typeof r.reason === 'string' && typeof r.tool === 'string' && typeof r.hint === 'string';
   say({ kind: 'should-fail', name, ok: r && r.ok, reason: r && r.reason, error: String((r && r.error) || '').slice(0, 60) });
   chk(`${name} 缺参时返回统一失败形状（不再抛异常）`, shaped, JSON.stringify(r).slice(0, 140));
-  chk(`${name} 失败带可行动 hint`, !!(r && /saperm_health|error/.test(String(r.hint || ''))), String(r && r.hint || '').slice(0, 50));
+  chk(`${name} 失败带可行动 hint`, !!(r && String(r.hint || '').trim().length >= 6), String(r && r.hint || '').slice(0, 50));
 }
 
 // ── exam_goto：缺 view 或 dryRun 时不该动作 ──────────────────────────

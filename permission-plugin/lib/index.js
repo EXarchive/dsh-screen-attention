@@ -4242,10 +4242,23 @@ export function apply(ctx) {
       required: ['hwnd', 'name'],
     },
     execute: async (args) => {
+      // 先校验参数：缺 hwnd/name 时 helper 会返回 ELEMENT_NOT_FOUND，
+      // 那个错误看起来像"控件不存在"，实际是"你没给参数"，会误导排查方向。
+      if (!Number(args.hwnd) || !String(args.name || '').trim()) {
+        return {
+          ok: false,
+          reason: 'bad-args',
+          error: '需要 hwnd 和 name（控件文本）',
+          hint: '先 saperm_locate({hwnd, keyword}) 确认控件文本，再 saperm_invoke({hwnd, name})',
+        }
+      }
       const r = await helperCall('uia_invoke', {
         hwnd: args.hwnd, name: args.name, action: args.action || null,
       }, 30000).catch((e) => ({ ok: false, error: String((e && e.message) || e) }));
-      return { ...r, ok: r && r.ok !== false && !r.error };
+      if (r && r.error === 'ELEMENT_NOT_FOUND') {
+        return { ...r, ok: false, hint: 'UIA 树里没这个名字：用 saperm_locate 看实际文本（可能是别名或未暴露）' }
+      }
+      return { ...r, ok: r && r.ok !== false && !r.error }
     },
   })
 

@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "turbo": false,
+  "localModel": {
+    "enabled": true,
+    "maxSpeed": false
+  },
+  "vision": {
+    "budgetTokensPerMin": 6000,
+    "intervalMs": 3000,
+    "frames": 7,
+    "quality": "low",
+    "onlyChanges": true
+  },
+  "inject": {
+    "enabled": true,
+    "wake": false
+  },
+  "input": {
+    "uia": true,
+    "native": true,
+    "driver": false
+  },
+  "overlay": {
+    "enabled": true,
+    "focusBox": true
+  },
+  "exam": {
+    "preferUia": true,
+    "bankWrite": true
+  },
+  "guard": {
+    "requireIdleMs": 1500
+  },
+  "unknownKey": 1,
+  "updatedAt": "2026-11-27T11:39:10.114Z"
+}
