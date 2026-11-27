@@ -10,6 +10,15 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms))
 await sleep(1200)
 let fails = []
 
+// 前置：A 段要测浮窗状态对齐，必须先把控制面里的 overlay.enabled 打开。
+// 否则 helperCall 对 overlay_* 直接跳过（reason: overlay-disabled-by-panel），整段是空转。
+{
+  const { createControl } = await import('file:///C:/Users/Administrator/PycharmProjects/dsh-screen-attention/permission-plugin/lib/control.mjs')
+  const ctl = createControl({ dir: 'out/status' })
+  ctl.write({ overlay: { enabled: true } })
+  await sleep(400) // 越过插件侧 300ms mtime 缓存
+}
+
 // ---- B: refs 归零 ----
 const st0 = await tools.get('saperm_status').execute({})
 await tools.get('saperm_health').execute({})

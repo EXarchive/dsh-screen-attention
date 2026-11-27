@@ -2240,11 +2240,14 @@ export function apply(ctx) {
     execute: async (args) => {
       const act = String(args.action || '')
       if (act === 'open') {
-        state.overlayOpen = true
         const defaultTtl = state.obsMode ? (state.obsTtlMs / 1000 || 120) : 60
         armAutoCleanup(args.ttlSec || defaultTtl)
         const box = resolveAspect(args.aspect, args.w, args.h)
         const r = await helperCall('overlay_open', { x: args.x, y: args.y, w: box.w, h: box.h })
+        // 面板把浮窗关了时 helperCall 会直接跳过 —— 这时候**不能**把 state 写成 true，
+        // 否则 state.overlayOpen 会一直说谎（窗口根本不存在），health 也跟着错。
+        if (r && r.skipped) return { ...r, size: box }
+        state.overlayOpen = !!(r && r.open)
         if (r && r.open) {
           try {
             const st = await helperCall('watch_status')
@@ -2276,6 +2279,8 @@ export function apply(ctx) {
         // 浮窗可能已被用户双击关掉：先调 helper，再按它回来的 open 校正 state，
         // 否则 overlayOpen 会一直说谎（autoCleanup 不回收、health 显示还在开）。
         const pre = await helperCall('overlay_set', { region: args.region, gaze: args.gaze, clearRegion: args.clearRegion, clearGaze: args.clearGaze, note: args.note, subtitle: args.subtitle })
+        // 面板关了浮窗 → helperCall 跳过，此时保持原 state 不动（既不写 true 也不写 false）。
+        if (pre && pre.skipped) return { ...pre, say: null }
         state.overlayOpen = (pre && typeof pre.open === 'boolean') ? pre.open : true
         if (state.overlayOpen) refreshAutoCleanup()
         const out = pre

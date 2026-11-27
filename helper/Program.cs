@@ -1266,7 +1266,7 @@ static class SayWindow
     }
     static readonly object gate = new object();
     static readonly Font bodyFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold);
-    public static bool IsOpen => form != null;
+    public static bool IsOpen { get { try { return form != null && !form.IsDisposed && form.Visible; } catch { return false; } } }
 
     public static bool VisibleNow
     {
@@ -1418,7 +1418,7 @@ static class Overlay
     public static int fw, fh;
     public static double fps;        // 采集帧率
     public static int originX = 0, originY = 0;  // 虚拟屏幕原点（多显示器，帧左上角虚拟坐标）
-    public static bool IsOpen => form != null;
+    public static bool IsOpen { get { try { return form != null && !form.IsDisposed && form.Visible; } catch { return false; } } }
 
     // ==== 浮窗自己的画面源 ====
     // 以前浮窗只吃 Watch.Loop 写的帧：只要没开 watch，画面区就永远黑——
