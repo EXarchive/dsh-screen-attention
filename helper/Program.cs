@@ -4905,7 +4905,29 @@ class Program
                     swAll.Stop();
                     return new { ok = err == null, ms = swAll.ElapsedMilliseconds, steps = log, error = err };
                 }
-                case "winml_probe":
+                case "onnx_session_test":
+                {
+                    // 用当前 SA_ONNX_DEVICE 建一个 session，只为验证「这个模型能不能在该设备上编译」。
+                    // 不跑推理，只看 InferenceSession 构造是否成功。
+                    string p = req.TryGetProperty("path", out var pp) ? pp.GetString() : null;
+                    if (string.IsNullOrEmpty(p) || !System.IO.File.Exists(p))
+                        return new { ok = false, error = "path not found: " + p };
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    try
+                    {
+                        var (sess, backend) = Providers.CreateSession(p);
+                        sw.Stop();
+                        var r = new Dictionary<string, object> { ["ok"] = true, ["backend"] = backend, ["ms"] = sw.ElapsedMilliseconds };
+                        try { r["inputs"] = sess.InputMetadata.Select(kv => kv.Key + ":" + string.Join("x", kv.Value.Dimensions)).ToList(); } catch { }
+                        sess.Dispose();
+                        return r;
+                    }
+                    catch (Exception ex)
+                    {
+                        sw.Stop();
+                        return new { ok = false, ms = sw.ElapsedMilliseconds, error = ex.GetType().Name + ": " + ex.Message, winml = Providers.WinMlStatus, lastNpu = Providers.LastNpuError };
+                    }
+                }                case "winml_probe":
                 {
                     // 探针：Windows ML 的 ExecutionProviderCatalog 能不能用、能拿到哪些 EP。
                     // 用途：判断本机 NPU 走 OpenVINO EP 的可行性（不改任何全局状态）。

@@ -210,6 +210,17 @@ static class Providers
                     // 这里**不能抛** —— 之前抛出去会让 helper 整进程退出。
                     // 记下原因并回退到通用候选链（GPU → CPU），功能降级但可用。
                     LastNpuError = e.GetType().Name + ": " + e.Message;
+                    // 完整错误落盘：NPU 编译器报错信息很长（含 NPU_VCL 的 compiler msg），
+                    // 截断会丢掉真正原因。同时驱动 fatal error 会在建 session 中途直接杀进程，
+                    // 写文件是唯一能带回现场的通道。
+                    try
+                    {
+                        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "sahelper-npu");
+                        System.IO.Directory.CreateDirectory(dir);
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "last-error.txt"),
+                            DateTime.UtcNow.ToString("o") + Environment.NewLine + e.GetType().FullName + Environment.NewLine + e.ToString());
+                    }
+                    catch { }
                     if (LastNpuError.Length > 400) LastNpuError = LastNpuError.Substring(0, 400);
                     if (avail.Any(a => a.Contains("Dml"))) candidates.Add("directml");
                     candidates.Add("cpu");
