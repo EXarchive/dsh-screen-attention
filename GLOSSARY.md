@@ -7,7 +7,7 @@
 
 | 术语 | 指什么 |
 |---|---|
-| **插件** | `permission-plugin`（DSH 插件本体，注册 66 个 `saperm_*` / `exam_*` 工具） |
+| **插件** | `permission-plugin`（DSH 插件本体，注册 63 个 `saperm_*` / `exam_*` 工具） |
 | **helper** | `SaHelper.exe`（C# 原生执行器，NDJSON over stdin/stdout；插件通过它做一切原生动作） |
 | **L0 / L2 / L3** | 工具的风险等级：观察免审 / 普通输入（会话级授权）/ 高危输入（每次首调授权） |
 | **焦点流** | AI 注意力账本（`saperm_focus`）：记录"此刻在看哪里"，人拖框指定或 AI 上次看过的区域 |

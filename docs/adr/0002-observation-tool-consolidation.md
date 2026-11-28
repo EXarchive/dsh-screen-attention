@@ -31,7 +31,7 @@ look({ mode: 'auto' }) 按问题成本梯度自己选，并在返回里给出 ti
 
 ## 后果
 
-- 工具总数从 71 降到 65，观察类从 9 个到 4 个（look / canvas / animeface / char）。
+- 工具总数从 71 降到 63（后续又把 status 并入 health、observe_task_stop 并入 action），观察类从 9 个到 4 个（look / canvas / animeface / char）。
 - 调用方按 `mode` 表达意图，成本立刻可见；`turbo` 打开时 `auto` 直接降级到 `read`，
   返回 `why: 'turbo-skips-vlm'`（实测可复现）。
 - **连带成本**：所有引用旧工具名的测试全部失效（recognize / see / vision / vlm / glance）。
