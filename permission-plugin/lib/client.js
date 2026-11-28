@@ -217,6 +217,7 @@ window.__ModuleLoader__.load({
 .sa-ev-t{opacity:.42;font-variant-numeric:tabular-nums;font-size:11px}
 .sa-ev-n{font-weight:500}
 .sa-ev-ms{opacity:.45;font-variant-numeric:tabular-nums;font-size:11px}
+.sa-skipnote{margin:0 0 8px;padding:7px 11px;border-radius:9px;font-size:11.5px;line-height:1.5;color:#ffc46b;background:rgba(255,196,107,.1);border:1px solid rgba(255,196,107,.24)}
 .sa-skel{height:44px;border-radius:14px;margin-bottom:10px;background:linear-gradient(90deg,rgba(127,127,127,.06) 25%,rgba(127,127,127,.13) 37%,rgba(127,127,127,.06) 63%);background-size:200% 100%;animation:sa-shimmer 1.4s linear infinite}
 `
     let cssDone = false
@@ -296,6 +297,16 @@ window.__ModuleLoader__.load({
           .finally(() => setBusy(false))
       }
 
+      // 恢复默认：整体覆盖配置（服务端 replace 语义），不是深合并
+      const resetAll = () => {
+        if (typeof window !== 'undefined' && !window.confirm('把所有控制项恢复到默认值？')) return
+        setBusy(true)
+        api("/api/control/reset", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+          .then((r) => { if (r && r.ok === false) setErr(JSON.stringify(r)); else load() })
+          .catch((e) => setErr(String((e && e.message) || e)))
+          .finally(() => setBusy(false))
+      }
+
       const values = (schema && schema.values) || {}
       const guard = (state && state.guard) || {}
       const helper = (state && state.helper) || {}
@@ -304,6 +315,14 @@ window.__ModuleLoader__.load({
 
       const helperLed = helper.online === true ? "on" : helper.online === false ? "bad" : "off"
       const hidOn = !!(guard.hid && guard.hid.ready)
+
+      // 哪些分组当前会被跳过（总闸关掉时，组内项写进配置也不会生效）
+      const skippedNote = (g) => {
+        const off = (path) => getPath(values, path) === false
+        if (g.key === "overlay" && off("overlay.enabled")) return "浮窗已关闭：overlay_* 命令会被直接跳过（配置照存，但不会执行）"
+        if (g.key === "vision" && off("inject.enabled")) return "未开启自动注入：视觉流采集照常，但不会把结果推回会话"
+        return null
+      }
 
       const controlRow = (c) => {
         const v = getPath(values, c.path)
@@ -404,6 +423,7 @@ window.__ModuleLoader__.load({
           ),
           h("div", { className: "sa-actions" },
             h("span", { className: "sa-live" }, h("i"), h("span", null, "live")),
+            h("button", { className: "sa-refresh", onClick: resetAll, disabled: busy, title: "所有控制项恢复到默认值" }, "恢复默认"),
             h("button", { className: "sa-refresh", onClick: load, disabled: busy }, "刷新"),
           ),
         ),
@@ -429,6 +449,7 @@ window.__ModuleLoader__.load({
                   g.hint ? h("span", { className: "sa-ghint" }, g.hint) : null,
                   h("span", { className: "sa-gline" }),
                 ),
+                skippedNote(g) ? h("div", { className: "sa-skipnote" }, skippedNote(g)) : null,
                 h("div", { className: "sa-card" }, items.map(controlRow)),
               ),
             ))

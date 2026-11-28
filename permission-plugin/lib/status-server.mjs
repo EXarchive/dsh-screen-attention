@@ -94,8 +94,10 @@ const deepMerge = (base, patch) => {
   return out;
 };
 const readControl = () => deepMerge(DEFAULT_CONTROLS, readJson(CONTROL_FILE, {}));
-function writeControl(patch) {
-  const next = deepMerge(readControl(), patch || {});
+function writeControl(patch, { replace = false } = {}) {
+  // replace=true 用于"恢复默认值"：整体覆盖而不是深合并，
+  // 否则用户加过的未知键会留下来，"恢复默认"就不干净。
+  const next = replace ? { ...(patch || {}) } : deepMerge(readControl(), patch || {});
   next.version = Number(next.version) || 1;
   next.updatedAt = new Date().toISOString();
   mkdirSync(DIR, { recursive: true });
@@ -495,6 +497,17 @@ const server = createServer((req, res) => {
         return;
       }
       return json(405, { ok: false, error: 'method-not-allowed' });
+    }
+    // 恢复默认值：面板上的"恢复默认"按钮。
+    // 用整体覆盖而不是深合并——深合并会留下用户加过的未知键，恢复默认就该回到干净状态。
+    if (url.pathname === '/api/control/reset') {
+      if (req.method !== 'POST') return json(405, { ok: false, error: 'method-not-allowed' });
+      try {
+        writeControl({ ...DEFAULT_CONTROLS, updatedAt: new Date().toISOString() }, { replace: true });
+        return json(200, { ok: true, control: readControl() });
+      } catch (e) {
+        return json(500, { ok: false, error: String(e.message || e) });
+      }
     }
     if (url.pathname === '/api/ping') return json(200, { ok: true, dir: DIR, at: new Date().toISOString() });
     // 控制项 schema + 当前值：浏览器半身（lib/client.js）靠它渲染表单，
