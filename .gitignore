@@ -51,7 +51,6 @@ driver/hidmaestro/HIDMaestroUninstall/
 driver/wdksetup.exe
 driver/samples-src/*.tgz
 driver/samples-src/Windows-driver-samples-main/
-driver/hidmaestro/HIDMaestro.Core.dll
 driver/hidmaestro/WinRT.Runtime.dll
 
 # 运行日志（面板启动时重定向的 stdout/stderr）
