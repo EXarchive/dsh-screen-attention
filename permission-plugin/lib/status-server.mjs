@@ -34,6 +34,9 @@ const CTL_SCHEMA = [
       { value: 2, name: '完整', sub: '允许 VLM 理解画面', set: { turbo: false, 'localModel.enabled': true, 'localModel.maxSpeed': false } },
     ] },
 
+  { path: 'compute.device', type: 'sel', label: '模型运算设备',
+    desc: 'ONNX 推理跑在哪。auto=有 GPU 就用 GPU，逐帧识别快 5-10 倍；cpu=兼容性最好但慢；gpu=强制 GPU（本机没有会明确报错而不是悄悄降级）；npu 需要额外的 OpenVINO/QNN 包。改动后下一次推理生效（helper 会重启）。',
+    options: ['auto', 'cpu', 'gpu', 'npu'] },
   { path: 'vision.budgetTokensPerMin', type: 'num', label: '视觉流 token 预算',
     desc: '每分钟最多为「持续看图」花多少图片 token。用完就自动缩图降级，不会突然中断。', min: 0, max: 60000, step: 500, unit: 'tok/min' },
   { path: 'vision.intervalMs', type: 'num', label: '采样间隔',
@@ -290,6 +293,9 @@ const CTL_SCHEMA = [
       { value: 2, name: '完整', sub: '允许 VLM 理解画面', set: { turbo: false, 'localModel.enabled': true, 'localModel.maxSpeed': false } },
     ] },
 
+  { path: 'compute.device', type: 'sel', label: '模型运算设备',
+    desc: 'ONNX 推理跑在哪。auto=有 GPU 就用 GPU，逐帧识别快 5-10 倍；cpu=兼容性最好但慢；gpu=强制 GPU（本机没有会明确报错而不是悄悄降级）；npu 需要额外的 OpenVINO/QNN 包。改动后下一次推理生效（helper 会重启）。',
+    options: ['auto', 'cpu', 'gpu', 'npu'] },
   { path: 'vision.budgetTokensPerMin', type: 'num', label: '视觉流 token 预算',
     desc: '每分钟最多为「持续看图」花多少图片 token。用完就自动缩图降级，不会突然中断。', min: 0, max: 60000, step: 500, unit: 'tok/min' },
   { path: 'vision.intervalMs', type: 'num', label: '采样间隔',

@@ -40,7 +40,11 @@ function failAllPending(reason) {
 function spawnHelper() {
   const exe = findHelper();
   if (!exe) throw new Error('找不到 SaHelper.exe（原生输入后端不可用）：设置 SA_HELPER_EXE 或装 dsh-screen-attention');
-  const proc = spawn(exe, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  // SA_ONNX_DEVICE 由插件按面板选器注入（auto/cpu/gpu/npu），这里透传给 helper。
+  // 不设就由 helper 自己判定（等价 auto），保持独立使用时也能跑。
+  const env = { ...process.env };
+  if (!env.SA_ONNX_DEVICE && process.env.SA_ONNX_DEVICE !== undefined) env.SA_ONNX_DEVICE = process.env.SA_ONNX_DEVICE;
+  const proc = spawn(exe, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env });
   state.proc = proc;
   state.exe = exe;
   state.buf = '';
@@ -85,7 +89,11 @@ export function setHelperBridge(fn, onlineFn = null) { bridge = fn; onlineProbe 
 export function hostOnline() { try { return onlineProbe ? !!onlineProbe() : null; } catch { return null; } }
 
 /** 调一条 helper 命令 */
-export async function call(cmd, params = {}, { timeoutMs = 8000 } = {}) {
+export async function call(cmd, params = {}, opts = {}) {
+  // 兼容两种写法：call(cmd, params, 120000) 和 call(cmd, params, { timeoutMs: 120000 })。
+  // 之前只认对象，传数字会被静默忽略、悄悄用 8000ms 默认值
+  // （实测 CPU 模式下 OCR 要 20s+，报 "超时 8000ms" 让人以为是性能问题）。
+  const timeoutMs = typeof opts === 'number' ? opts : Number((opts && opts.timeoutMs) || 8000)
   if (bridge) return await bridge(cmd, params, timeoutMs);
   if (!state.proc) spawnHelper();
   const id = ++state.seq;

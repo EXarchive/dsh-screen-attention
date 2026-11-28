@@ -296,7 +296,17 @@ function spawnHelper() {
   }
   console.log(`[sa-perm] 启动 helper：${HELPER_EXE}`)
   helperSingleton.expectedShutdown = false
-  const proc = spawn(HELPER_EXE, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+  // SA_ONNX_DEVICE：把面板上「模型运算设备」的选择传给 helper。
+  // auto/cpu/gpu/npu —— helper 里 Providers.CreateSession 按它强制执行器；
+  // 不传等于 auto（有 GPU 用 GPU，没有用 CPU）。
+  const helperEnv = { ...process.env }
+  try {
+    const eff = control && control.effective ? control.effective() : null
+    const wantDevice = eff && eff.compute ? String(eff.compute.device || 'auto') : 'auto'
+    if (wantDevice && wantDevice !== 'auto') helperEnv.SA_ONNX_DEVICE = wantDevice
+    else delete helperEnv.SA_ONNX_DEVICE
+  } catch { delete helperEnv.SA_ONNX_DEVICE }
+  const proc = spawn(HELPER_EXE, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: helperEnv })
   helperSingleton.proc = proc
   helperSingleton.pid = proc.pid
   globalThis.__saPermHelperPid = proc.pid   // 供热加载后的新实例接管（旧实例的 reader/看门狗不会自己退场）

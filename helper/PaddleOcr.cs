@@ -122,6 +122,10 @@ static class PaddleOcr
         }
         catch
         {
+            // 只有 auto 才允许静默降级到 CPU。
+            // 用户显式选了 cpu/gpu/npu 时必须把错误抛上去 —— 否则"我要 NPU"会悄悄跑在 CPU 上，
+            // 面板显示成功、实际慢十倍，这比直接报错难查得多。
+            if (Providers.Requested != "auto") throw;
             var s = new InferenceSession(path);
             return (s, false);
         }

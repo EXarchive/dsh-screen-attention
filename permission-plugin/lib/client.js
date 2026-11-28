@@ -59,7 +59,7 @@ window.__ModuleLoader__.load({
     // ── 分组（只影响展示，不改变控制项）──
     // 末尾补 other：将来新增的、不匹配任何规则的控制项不能静默消失。
     const GROUPS = [
-      { key: "perf", title: "性能", hint: "算力与速度", match: (p) => p === "perf" || p === "turbo" || p.startsWith("localModel.") },
+      { key: "perf", title: "性能", hint: "算力与速度（含运算设备）", match: (p) => p === "perf" || p === "turbo" || p.startsWith("localModel.") || p.startsWith("compute.") },
       { key: "vision", title: "视觉流", hint: "持续观察", match: (p) => p.startsWith("vision.") },
       { key: "inject", title: "会话注入", hint: "回传通道", match: (p) => p.startsWith("inject.") },
       { key: "input", title: "输入方式", hint: "三种后端", match: (p) => p.startsWith("input.") },

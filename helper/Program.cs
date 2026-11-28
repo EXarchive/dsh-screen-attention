@@ -4876,7 +4876,16 @@ class Program
                     long avail = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
                     long availMb = avail > 0 ? avail / 1048576 : 0;
                     bool gpu = hasDml || hasCuda || hasTrt;
-                    string epName = hasTrt ? "TensorRT" : (hasCuda ? "CUDA" : (hasDml ? "DirectML" : "CPU"));
+                    string autoEp = hasTrt ? "TensorRT" : (hasCuda ? "CUDA" : (hasDml ? "DirectML" : "CPU"));
+                    // 报告「用户实际要求的设备」，而不是「本机有什么」。
+                    // 之前只看可用列表：用户选 cpu 时仍显示 DirectML、选 npu 时显示 CPU，
+                    // 面板与实际执行压根对不上（实测过）。
+                    string requested = Providers.Requested;
+                    string epName =
+                        requested == "cpu" ? "CPU"
+                        : requested == "gpu" ? (gpu ? autoEp : "GPU-unavailable")
+                        : requested == "npu" ? (Providers.HasNpu ? "NPU" : "NPU-unavailable")
+                        : autoEp;
                     // 本地识别可行性：OCR+检测必须有；没有 GPU 时至少要 8 线程才跑得动
                     bool localOk = ocrOk && detOk && (gpu || cores >= 8);
                     var reasons = new List<string>();
@@ -4897,7 +4906,7 @@ class Program
                             vision = new { ok = true, cost = "~590 token/张", speed = "取决于模型服务" },
                             hybrid = new { ok = localOk, cost = "~590 token/张 + 0", speed = "识别本地 + 原貌直传" },
                         },
-                        env = new { providers = eps, gpu, backend = PaddleOcr.Backend, cores, availMemMB = availMb, session = Process.GetCurrentProcess().SessionId },
+                        env = new { providers = eps, gpu, backend = PaddleOcr.Backend, requested = Providers.Requested, epName, npuOk = Providers.HasNpu, cores, availMemMB = availMb, session = Process.GetCurrentProcess().SessionId },
                         models = new { ocr = ocrOk, detect = detOk, face = faceOk, clip },
                         reasons,
                     };
