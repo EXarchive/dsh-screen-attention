@@ -143,7 +143,7 @@ saperm_look {mode:"understand"}  ~10s   VLM 看懂画面（需要 VLM 运行时�
 | vendor 缺失 / 缺模型 / 非 Windows | 报错并附**可复制的修复命令**（装配脚本 / `ollama pull` / `SA_OLLAMA_URL`） |
 | VLM 输出全 `@`（退化） | 有界重试阶梯：缩图重问 → 卸载重载 →（显式才）重启 serve；带毒状态守卫；坏结果置空并标 `degraded`，绝不把 `@` 当结果交给上层 |
 
-环境变量：`SA_OLLAMA_URL`（默认 http://127.0.0.1:11434）、`SA_VLM_MODEL`（识图/看，默认 `qwen3-vl:4b`）、`SA_NARRATE_MODEL`（讲解，默认 `qwen2.5vl:7b`）、`SA_VLM_FRESH`（默认 `1`：识别类请求用完即卸模型，保证每次识别都是全新上下文；设 `0` 换速度）、`SA_HELPER_EXE`。
+环境变量：`SA_OLLAMA_URL`（默认 http://127.0.0.1:11434）、`SA_VLM_MODEL`（识图/看，默认 `qwen3-vl:4b`）、`SA_NARRATE_MODEL`（讲解，默认 `qwen2.5vl:3b`）、`SA_VLM_FRESH`（默认 `1`：识别类请求用完即卸模型，保证每次识别都是全新上下文；设 `0` 换速度）、`SA_HELPER_EXE`。
 
 GPU 后端双保留：`cuda_v12`（RTX 20/30/40）+ `cuda_v13`（RTX 50）+ `vulkan`（AMD/Intel），ollama 启动时自行探测，**勿按自己显卡删任何一套**。
 
