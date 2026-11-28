@@ -22,6 +22,8 @@
 | **总闸 `turbo`** | 最省模式：跳过 VLM 与场景分析，只用截图 + 本地 OCR；打开时 `look({mode:'auto'})` 直接降 `read`，返回 `why: 'turbo-skips-vlm'` |
 | **控制项（CTL_SCHEMA）** | 面板上的开关/滑块/下拉。schema 只有一份（`status-server.mjs`），面板与插件都从它渲染/校验 |
 | **跳过（skipped）** | 命令因控制面关闭而不执行，返回 `{ok:false, skipped:true, reason:'…'}`。**跳过时不要改任何状态**（曾把 `overlayOpen` 污染成 true） |
+| **运算设备（compute.device）** | ONNX 推理跑在哪：`auto` / `cpu` / `gpu` / `npu`。经环境变量 `SA_ONNX_DEVICE` 传给 helper，由 `Providers.CreateSession` 强制执行器。**显式选择绝不静默降级**——要 NPU 却没有 OpenVINO/QNN 包时必须报错，而不是悄悄跑 CPU |
+| **执行器（EP）** | onnxruntime 的 ExecutionProvider。本机可用 `DmlExecutionProvider`（DirectML，核显/独显通用）+ `CPUExecutionProvider`；TensorRT/CUDA/OpenVINO/QNN 取决于装的 nuget 包 |
 
 ## 参数命名约定
 

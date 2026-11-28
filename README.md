@@ -162,10 +162,11 @@ powershell -ExecutionPolicy Bypass -File permission-plugin/vendor/setup-runtime.
 | 项 | 值 |
 |---|---|
 | 系统 | Windows 10 19041+（helper 为 net9.0-windows WinForms） |
-| 推理后端 | DirectML（默认，iGPU/CPU 均可）；有 NVIDIA 卡时 VLM 走 CUDA |
+| 推理后端 | 默认 auto：TensorRT/CUDA（独显）→ DirectML（核显/通用）→ CPU 自动回退。面板「模型运算设备」可强制 cpu/gpu/
+pu——显式选择不会静默降级，做不到就报错并说明缺什么包 |
 | 内存 | helper 全模型加载 ~2.5GB；VLM 常驻 ~3GB 显存/内存 |
 | 磁盘 | helper 源码+build ~243MB（含 ONNX 模型 ~1.6GB）；插件内 VLM 运行时 permission-plugin/vendor/（ollama 2.2GB + 模型 8.7GB，可选，不进 git）；npm 包本身只有 60KB |
-| 性能 | infer 全模式 6.7-6.9fps（DirectML）；VLM 热态 0.8-1.6s/次；静止画面自动降频 CPU<10% |
+| 性能 | infer 全模式 6.7-6.9fps（DirectML）；VLM 热态 0.8-1.6s/次；静止画面自动降频 CPU<10%。实测同一张全屏 OCR：GPU(DirectML) 7.7s vs CPU 19.8s |
 
 ## 已知限制：VLM 稳定性与延迟
 
