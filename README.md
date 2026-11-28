@@ -11,162 +11,102 @@ DSH 屏幕感知与桌面操作插件。C# helper（ONNX 本地推理 + WinForms
 
 ## 安装
 
-### 1. 装插件
+### 一键装配（推荐）
 
 ```powershell
-dsh plugin add dsh-screen-attention
+git clone https://github.com/EXarchive/dsh-screen-attention.git
+cd dsh-screen-attention
+powershell -ExecutionPolicy Bypass -File setup.ps1
 ```
 
-开发模式：profile 的 `cordis.patch.yml` 指向本地 `permission-plugin` 目录。改了工具注册必须**重启 DSH**（热重载不刷新工具注册表）。
+`setup.ps1` 依次做四件事，每步都幂等、可重复跑：
 
-### 2. 编译 helper
-
-```powershell
-cd helper
-dotnet build -c Release
-# 产物: helper/bin/Release/net9.0-windows10.0.19041.0/SaHelper.exe
-```
-
-插件首次调用工具时自动拉起 helper，无需手动启动。
-
-### 3. 模型
-
-**随仓库自带**（无需下载）：PP-OCRv4 det/rec、YOLOv8n、动漫脸检测。
-
-**需手动放置**（>50MB 不入 git）：
-
-| 文件 | 大小 | 用途 |
+| 步骤 | 做什么 | 跳过参数 |
 |---|---|---|
-| `helper/models/chinese-clip*/image_encoder.onnx` | ~1.16GB | 场景分类 / 角色特征嵌入 |
-| `helper/models/yolov8m.onnx` | ~50MB | 精确物体检测（`infer accurate:true`） |
+| 1 | 检查 .NET SDK 10 | — |
+| 2 | `dotnet build` 编出 `helper/bin/Release/.../SaHelper.exe` | `-SkipBuild` |
+| 3 | 从本仓库 GitHub Release 下载大模型（yolov8m 99MB + chinese-clip 329MB） | `-SkipModels` |
+| 4 | 装内置 VLM 运行时（ollama 2.2GB + 两个视觉模型，约 11GB） | `-SkipVlm` |
 
-**可选：VLM 运行时**（`saperm_vision` / `saperm_vlm` / `saperm_look` / `saperm_narrate` 需要；ollama ~2.2GB + 两个模型 6.1GB ≈ **8.3GB**）：
+只要本地视觉（不需要 VLM）就加 `-SkipVlm`，能省 11GB。
+国内下载慢可以带代理：`-Proxy http://127.0.0.1:7891`。
+
+装完再注册插件：
 
 ```powershell
-# 1) 下载 ollama 免安装版（~1.5GB）到 %TEMP%\ollama-win.zip
-Invoke-WebRequest -Uri "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip" \
-  -OutFile "$env:TEMP\ollama-win.zip"
+dsh plugin add <本仓库 permission-plugin 目录的绝对路径>
+```
 
-# 2) 一键装配：下载 ollama 到 permission-plugin/vendor/ollama + 拉模型到 permission-plugin/vendor/models
-#    qwen3-vl:4b（识图/看，3.3GB，零 @@@@ 但 thinking 慢） + qwen2.5vl:7b（讲解，6.0GB，非 thinking）
+开发模式：profile 的 `cordis.patch.yml` 指向本地 `permission-plugin` 目录。改了**工具注册**必须**重启 DSH**（热重载不刷新工具注册表）；只改浏览器半身（`lib/client.js`）刷新页面即可。
+
+### 模型清单
+
+**随仓库自带**（232 个文件 / 67MB，无需下载）：PP-OCRv4 det/rec、YOLOv8n、动漫脸检测、chinese-clip 的 config/labels/vocab。
+
+**从 Release 下载**（>50MB 不入 git）：
+
+| 文件 | 大小 | 用途 | 缺了会怎样 |
+|---|---|---|---|
+| `helper/models/yolov8m.onnx` | 99MB | 精确物体检测（`infer accurate:true`） | 回退到 yolov8n，精度略降 |
+| `helper/models/chinese-clip/image_encoder.onnx` | 329MB | 场景分类 / 角色特征嵌入 | 场景分类与角色匹配不可用 |
+| `helper/models/chinese-clip-large/image_encoder.onnx` | 1.16GB（**可选**） | 同上，精度更高 | 自动用 base 版 |
+
+单独下载模型：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File helper/setup-models.ps1
+powershell -ExecutionPolicy Bypass -File helper/setup-models.ps1 -IncludeLarge   # 连 1.16GB 那个
+```
+
+**缺模型只会降级，不会崩**——这是故意的：clone 完不装任何东西也能跑截图/OCR/鼠标键盘。
+
+### 可选：VLM 运行时
+
+`look({mode:'understand'})` / `narrate` / `infer` 的场景理解需要本地 VLM：
+
+```powershell
 powershell -ExecutionPolicy Bypass -File permission-plugin/vendor/setup-runtime.ps1
 ```
 
-装配后**无需任何手动启动**：插件调用 VLM 工具时自动探测并静默拉起 `permission-plugin/vendor/ollama/ollama.exe`；DSH 退出时自动回收（`dispose` + exit hook）。模型目录经 `OLLAMA_MODELS` 指向 `permission-plugin/vendor/models`，与系统安装的 Ollama 完全隔离——本插件不写注册表、不装服务、不进 PATH。
+它会自动下载 ollama 免安装版（不用手动下 zip 到 TEMP），解压到 `permission-plugin/vendor/ollama`，
+把 `qwen3-vl:4b`（识图）和 `qwen2.5vl:3b`（讲解，不带 thinking，快 6-10 倍）拉到
+`permission-plugin/vendor/models`。约 11GB。
 
-### 4. 验证
+装配后**无需任何手动启动**：插件调用 VLM 工具时自动探测并静默拉起
+`permission-plugin/vendor/ollama/ollama.exe`；DSH 退出时自动回收（`dispose` + exit hook）。
+模型目录经 `OLLAMA_MODELS` 指向 `permission-plugin/vendor/models`，与系统安装的 Ollama
+完全隔离——本插件不写注册表、不装服务、不进 PATH。
 
-会话里调用 `saperm_health {}`：`helper.online=true`、`ollama.exePresent=true`（装了 VLM 时）、`ok=true` 即就绪。
+### 可选：虚拟 HID 设备（真实硬件级注入）
 
----
+`input.driver` 打开后，键鼠注入走 **设备管理器里真实存在的 HID 设备**，
+能过 SendInput 被过滤的场景（游戏、远程桌面、严格 Raw Input）。
 
-## 工具清单（47 个）
+需要装 HIDMaestro 驱动（`driver/hidmaestro/HIDMaestro-v2.3.0.zip`，
+按 `driver/README.md` 操作，需管理员）。**不装也能用**——注入自动回退到 SendInput。
 
-### 看懂屏幕（L0 观察，免审批）
+编译期依赖 `HIDMaestro.Core.dll`（4.4MB）**已随仓库**，不装驱动也能正常 build。
 
-| 工具 | 用途 |
-|---|---|
-| `see` | **看一次（首选）**：一张图同时出文字+坐标 / 物体 / 场景 / 运动，自动开浮窗写字幕，可 `inject:true` 推送会话 |
-| `look` | **看并说出来**：抓画面 → VLM 理解 → 字幕推浮窗，一次调用完成 |
-| `narrate` | **实时讲解**：循环在插件内跑，按节奏抓最新帧→VLM→浮窗字幕；一次调用驱动全程，停止即关窗 |
-| `vlm` | 本地视觉理解（Qwen2.5-VL）：问"画面里有什么"，热态 ~0.8s 出中文描述 |
-| `vision` | **识图（只识别，零副作用）**：喂图片文件(`path`)或屏幕区域/窗口，只调识别引擎返回结果——不开浮窗、不推送会话、不启动采集。`engine` = `vlm`(默认) / `ocr` / `both` |
-| `view` | 截指定区域返回图片路径（多尺度观察，配合 rect 对应大图坐标） |
-| `glance` | 全屏缩略大图（~560 token），快速语义浏览 |
-| `sheet` | 多帧拼图：按画面变化选帧拼一张网格，一次看清一段时间 |
-| `recognize` | OCR 文字 + UIA 控件一次返回（带坐标） |
-| `locate` | 按关键字找屏幕元素坐标（"哔哩哔哩"按钮在哪） |
-| `window` | `list` 列窗口 / `shot` 抓**后台被遮挡**窗口（PrintWindow，不靠屏幕） |
-| `web` | **后台网页（常驻无头浏览器）**：CDP over pipe，不监听端口、不建窗口、不抢焦点；出截图 + 页面文本，支持整页截图、SPA 等待、页内 JS。常驻实例二次调用 <400ms |
-| `cookies` | **本地 cookie 只读复用**：`scan` 统计各 profile 的加密版本 / `import` 解密 v10 并注入后台浏览器 / `list` / `clear` / `close`。只读，不碰真实浏览器与它的库 |
-| `animeface` | 动漫脸检测（框+置信度） |
-| `audio` | 听系统输出/麦克风：电平、是否人声（判断"有没有人在说话"） |
+### 验证
 
-> 只想读图、不要任何副作用：`vision({ path })`（看图说话）/ `vision({ path, engine:'ocr' })`（只要文字）。
-> 旧版 scan/detect/scene/ocr_file 均已并入 `see`。
+会话里调 `saperm_health {}`，看三个字段：
 
-### 后台网页与本地 cookie（实测边界，2026-11-18）
+```
+helper.online      true   → helper 起来了
+models             ocr/detect/face/clip 的可用性
+scheme.recommended  hybrid / local / vision  → 推荐方案
 
-`saperm_web` 用的是**插件自己的隔离 profile**（`out/web-iso`）+ `--remote-debugging-pipe`：
-不监听 TCP、不建窗口、不抢焦点，和一个常驻实例复用（冷启 ~300ms，二次 <400ms）。
+```
 
-要让它带上登录态，用 `saperm_cookies action=import`。能不能复用取决于 cookie 的加密方式：
+再试三档（成本从低到高）：
 
-| 加密 | 谁在用 | 用户态能解吗 | 做法 |
-|---|---|---|---|
-| `v10` | Chrome、老版 Edge | ✅ 能（DPAPI 取主密钥 + AES-256-GCM） | 只读解密 → CDP 注入隔离 profile |
-| `v20`（App-Bound） | Edge 157 等 | ❌ 不能 | 只能在该隔离 profile 里**登录一次**，之后长期复用 |
-
-两条实测事实，别重走弯路：
-1. v20 的主密钥被 **SYSTEM DPAPI + elevation_service.exe 内置密钥**双重锁住，COM `IElevator::DecryptData` 还校验调用方路径（非浏览器路径 → 事件 257、不给数据）。
-2. **把 profile 复制到别的路径、让浏览器自己解也不行**：实测复制 1073 条 v20 cookie 的无头实例访问站点仍是未登录，浏览器启动时把解不开的行**直接删了**（DB 行数 1073 → 0）。
-3. Chrome 130+ 的 v10 明文前 32 字节是 `SHA256(host_key)`（域绑定），不剥掉会得到"解密成功但全是乱码"。
-
-### 持续观察（L0）
-
-| 工具 | 用途 |
-|---|---|
-| `watch` | 统一入口：`start/stop/status/link/unlink/focus`。自适应采样（AIMD，200-1600ms），`link` 把屏幕变化事件注入会话 |
-| `interpret` | 连续解读：`start/status/stop`。变化区域 OCR + 内容/噪声分类，节流注入 |
-| `infer` | 逐帧识别：`start/status/stop`。每帧检测+识别+角色身份，结果进数据流 |
-| `stream` | AI 可读数据流：`read/start/stop`。每帧一行紧凑文本，token 极省 |
-| `observe` | 单次变化快照（运动区域/变化率/区域文字），静止时瞬时返回 |
-| `observe_task` / `observe_task_stop` | 定时持续观察任务（防打断模式，自动汇报+抓图注入） |
-| `frames` | 高帧率采集流水线（默认 60fps 逐帧记录，不丢帧） |
-| `calibrate` | 自动标定最优采样间隔（逐档实测能否抓到变化） |
-| `target` | 锁定观察目标窗口（后续观察工具只看它的客户区，自动跟随） |
-| `region` | 让用户拖框选区，之后观察工具复用 |
-| `history` | 观察审计日志（JSONL 落盘，跨重启可追溯） |
-
-### 输出与表达（L0）
-
-| 工具 | 用途 |
-|---|---|
-| `overlay` | 浮窗统一入口：`open/close/set`。红框标记注意力区域、注视点、底部标签、**讲解字幕**（与画面同框分区显示） |
-| `say` | 气泡文字 + Windows SAPI 朗读（`speak:false` 只显示不出声） |
-| `speech_voices` | 列出系统 TTS 音色 |
-
-### 桌面输入（L2 会话级授权 / L3 高危单独授权）
-
-| 工具 | 用途 |
-|---|---|
-| `click` / `doubleclick`(L3) | 点击 / 双击屏幕坐标（`holdMs` 长按） |
-| `press` | 按住不放（鼠标键或键盘键，游戏移动/长按菜单） |
-| `drag`(L3) | 坐标拖拽 |
-| `scroll` | 滚轮（自动先移光标到目标窗口） |
-| `type` / `hotkey` | 输入文本 / 组合键（`["CTRL","C"]`） |
-| `clipboard` | 剪贴板 `get/set` |
-| `focus` / `topmost` | 激活窗口 / 临时置顶 |
-| `stop` / `resume` | **急停**（锁全部输入，永远可用）/ 恢复（需用户确认） |
-
-### 业务组合（L0 观察 / L2 写入）
-
-| 工具 | 用途 |
-|---|---|
-| `excel` | Excel 录入：`goto/write/read/cells`（UIA 定位 + 剪贴板粘贴 + 回读校验） |
-| `fill` | 图片填表流水线：`start/status/next/submit/write/abort`（批量图片→提取字段→写 Excel） |
-| `char` | 角色管理：`register/match/list/rename/merge/delete/note/unknowns/promote/ignore`（CLIP 嵌入识别动漫角色） |
-
-### 诊断（L0）
-
-| 工具 | 用途 |
-|---|---|
-| `health` | 投产自检：helper/模型/角色库/观察状态/**ollama 运行时** |
-| `status` | 权限模块状态（授权/急停/helper 进程） |
-| `profile` | 探测本机方案：local（0 token）/ vision（直传图）/ hybrid |
+```
+saperm_look {mode:"peek"}        ~0.3s  截图
+saperm_look {mode:"read"}        ~2s    本地 OCR + UIA 元素
+saperm_look {mode:"understand"}  ~10s   VLM 看懂画面（需要 VLM 运行时）
+```
 
 ---
-
-## 运行要求
-
-| 项 | 值 |
-|---|---|
-| 系统 | Windows 10 19041+（helper 为 net9.0-windows WinForms） |
-| 推理后端 | 默认 auto：TensorRT/CUDA（独显）→ DirectML（核显/通用）→ CPU 自动回退。面板「模型运算设备」可强制 cpu/gpu/
-pu——显式选择不会静默降级，做不到就报错并说明缺什么包 |
-| 内存 | helper 全模型加载 ~2.5GB；VLM 常驻 ~3GB 显存/内存 |
-| 磁盘 | helper 源码+build ~243MB（含 ONNX 模型 ~1.6GB）；插件内 VLM 运行时 permission-plugin/vendor/（ollama 2.2GB + 模型 8.7GB，可选，不进 git）；npm 包本身只有 60KB |
-| 性能 | infer 全模式 6.7-6.9fps（DirectML）；VLM 热态 0.8-1.6s/次；静止画面自动降频 CPU<10%。实测同一张全屏 OCR：GPU(DirectML) 7.7s vs CPU 19.8s |
 
 ## 已知限制：VLM 稳定性与延迟
 
