@@ -4823,7 +4823,9 @@ class Program
                 }
             case "health":
                 {
-                    string md = PaddleOcr.ModelDir();
+                    // 诊断用：npu 请求时先跑一次 EP 注册，把 WinMlStatus 带进返回值
+            if (Providers.Requested == "npu") { try { Providers.EnsureWinMl(); } catch { } }
+            string md = PaddleOcr.ModelDir();
                     string[] requiredModels =
                     {
                         Path.Combine(md, "ch_PP-OCRv4_det_infer.onnx"),
@@ -4857,11 +4859,87 @@ class Program
                         sessionId = Process.GetCurrentProcess().SessionId,
                     };
                 }
+                case "winml_install":
+                {
+                    // 下载并注册 Windows ML 的认证 EP（OpenVINO = Intel NPU/GPU，NvTensorRTRTX = NVIDIA）。
+                    // 这是**唯一**能让 onnxruntime 用上 Intel AI Boost 的官方路径：
+                    // onnxruntime 官方没有 OpenVINO EP 的 nuget 包，Windows ML 在运行时按需下发。
+                    var swAll = System.Diagnostics.Stopwatch.StartNew();
+                    var log = new System.Collections.Generic.List<object>();
+                    string err = null;
+                    try
+                    {
+                        var catalog = Microsoft.Windows.AI.MachineLearning.ExecutionProviderCatalog.GetDefault();
+                        foreach (var p in catalog.FindAllProviders())
+                        {
+                            var st = p.ReadyState.ToString();
+                            if (st == "NotPresent")
+                            {
+                                var sw = System.Diagnostics.Stopwatch.StartNew();
+                                try
+                                {
+                                    // EnsureReadyAsync 会真的从微软服务器下载（体积百 MB 级，可能较慢）
+                                    p.EnsureReadyAsync().AsTask().GetAwaiter().GetResult();
+                                    sw.Stop();
+                                    log.Add(new { name = p.Name, action = "downloaded", ms = sw.ElapsedMilliseconds, now = p.ReadyState.ToString() });
+                                }
+                                catch (Exception ex)
+                                {
+                                    sw.Stop();
+                                    log.Add(new { name = p.Name, action = "download-failed", ms = sw.ElapsedMilliseconds, error = ex.GetType().Name + ": " + ex.Message });
+                                }
+                            }
+                            else
+                            {
+                                log.Add(new { name = p.Name, action = "already-" + st.ToLowerInvariant(), ms = 0 });
+                            }
+                        }
+                        // 注册到 ONNX Runtime（进程级，之后 SessionOptions 能选到这些 EP）
+                        catalog.RegisterCertifiedAsync().AsTask().GetAwaiter().GetResult();
+                        log.Add(new { name = "register", action = "ok", ms = 0 });
+                    }
+                    catch (Exception ex)
+                    {
+                        err = ex.GetType().Name + ": " + ex.Message;
+                    }
+                    swAll.Stop();
+                    return new { ok = err == null, ms = swAll.ElapsedMilliseconds, steps = log, error = err };
+                }
+                case "winml_probe":
+                {
+                    // 探针：Windows ML 的 ExecutionProviderCatalog 能不能用、能拿到哪些 EP。
+                    // 用途：判断本机 NPU 走 OpenVINO EP 的可行性（不改任何全局状态）。
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    var result = new System.Collections.Generic.Dictionary<string, object>();
+                    try
+                    {
+                        var catalog = Microsoft.Windows.AI.MachineLearning.ExecutionProviderCatalog.GetDefault();
+                        result["default"] = "ok";
+                        var all = catalog.FindAllProviders();
+                        var list = new System.Collections.Generic.List<object>();
+                        foreach (var p in all)
+                        {
+                            list.Add(new { name = p.Name, ready = p.ReadyState.ToString() });
+                        }
+                        result["providers"] = list;
+                        result["count"] = list.Count;
+                    }
+                    catch (Exception ex)
+                    {
+                        result["default"] = "fail";
+                        result["error"] = ex.GetType().Name + ": " + ex.Message;
+                    }
+                    sw.Stop();
+                    result["ms"] = sw.ElapsedMilliseconds;
+                    return result;
+                }
             case "profile":
                 {
                     // 环境探测：决定「本地识别」与「视觉直传」两条通道各自能否跑、推荐哪条。
                     // 决策只看三件真事：可用执行器、模型文件、CPU 规模。
-                    string md = PaddleOcr.ModelDir();
+                    // 诊断用：npu 请求时先跑一次 EP 注册，把 WinMlStatus 带进返回值
+            if (Providers.Requested == "npu") { try { Providers.EnsureWinMl(); } catch { } }
+            string md = PaddleOcr.ModelDir();
                     var eps = Providers.Available;
                     bool hasDml = eps.Any(e => e.IndexOf("Dml", StringComparison.OrdinalIgnoreCase) >= 0);
                     bool hasCuda = eps.Any(e => e.IndexOf("Cuda", StringComparison.OrdinalIgnoreCase) >= 0);
@@ -4906,7 +4984,7 @@ class Program
                             vision = new { ok = true, cost = "~590 token/张", speed = "取决于模型服务" },
                             hybrid = new { ok = localOk, cost = "~590 token/张 + 0", speed = "识别本地 + 原貌直传" },
                         },
-                        env = new { providers = eps, gpu, backend = PaddleOcr.Backend, requested = Providers.Requested, epName, npuOk = Providers.HasNpu, cores, availMemMB = availMb, session = Process.GetCurrentProcess().SessionId },
+                        env = new { providers = eps, gpu, backend = PaddleOcr.Backend, requested = Providers.Requested, epName, npuOk = Providers.HasNpu, winml = Providers.WinMlStatus, lastNpuError = Providers.LastNpuError, npuKnownBad = Providers.NpuKnownBad, npuMarker = Providers.NpuMarkerForDiag(), cores, availMemMB = availMb, session = Process.GetCurrentProcess().SessionId },
                         models = new { ocr = ocrOk, detect = detOk, face = faceOk, clip },
                         reasons,
                     };

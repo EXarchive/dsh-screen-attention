@@ -15,6 +15,9 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="FlaUI.UIA3" Version="5.0.0" />
+    <!-- Windows ML：提供 ExecutionProviderCatalog，可自动下载并注册 NPU 的 OpenVINO EP。
+         GeneratePathProperty 让我们能手动 copy 它的 native dll（见下方 ItemGroup）。 -->
+    <PackageReference Include="Microsoft.Windows.AI.MachineLearning" Version="2.5.96" GeneratePathProperty="true" />
     <PackageReference Include="System.Speech" Version="10.0.0" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
   </ItemGroup>
@@ -26,5 +29,27 @@
       <HintPath>$(MSBuildThisFileDirectory)..\driver\hidmaestro\HIDMaestro.Core.dll</HintPath>
       <Private>true</Private>
     </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Windows ML 的 native dll 默认不会被 copy 到输出目录：
+         它的 runtimeTargets 只在设了 RuntimeIdentifier 时才展开，而我们用的是
+         TargetFramework + PlatformTarget（没有 RID），所以 NuGet 静默跳过。
+         缺了 Microsoft.Windows.AI.MachineLearning.dll 时，
+         ExecutionProviderCatalog.GetDefault() 会直接抛 WinRT 激活失败。 -->
+    <None Include="$(PkgMicrosoft_Windows_AI_MachineLearning)\runtimes\win-x64\native\Microsoft.Windows.AI.MachineLearning.dll"
+          CopyToOutputDirectory="PreserveNewest"
+          Link="Microsoft.Windows.AI.MachineLearning.dll" />
+    <!-- 必须用 Windows ML 版的 onnxruntime.dll（22.5MB），不能用 DirectML 包那份（16.5MB）。
+         原因：EP 注册（RegisterCertifiedAsync）只对 Windows ML 版的 onnxruntime 生效。
+         实测用 DirectML 版时 catalog.RegisterCertifiedAsync() 返回 ok，但
+         GetAvailableProviders() 仍然只有 Dml+CPU，OpenVINO 的
+         onnxruntime_providers_openvino_plugin.dll 根本不会被加载 —— NPU 永远用不上。
+         Windows ML 版自带 DML 支持，所以换过来不丢 GPU 能力。 -->
+    <None Include="$(PkgMicrosoft_Windows_AI_MachineLearning)\runtimes\win-x64\native\onnxruntime.dll"
+          CopyToOutputDirectory="PreserveNewest"
+          Link="onnxruntime.dll" />
+    <None Include="$(PkgMicrosoft_Windows_AI_MachineLearning)\runtimes\win-x64\native\DirectML.dll"
+          CopyToOutputDirectory="PreserveNewest"
+          Link="DirectML.dll" />
   </ItemGroup>
 </Project>
