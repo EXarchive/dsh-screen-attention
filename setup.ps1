@@ -75,7 +75,7 @@ if ($SkipModels) {
   Step 3 'ONNX models (large ones not in git)'
   $a1 = @('-ExecutionPolicy', 'Bypass', '-File', (Join-Path $helperDir 'setup-models.ps1'))
   if ($Proxy) { $a1 += @('-Proxy', $Proxy) }
-  & powershell @args1
+  & powershell @a1
   if ($LASTEXITCODE -ne 0) { throw "setup-models.ps1 failed with exit code $LASTEXITCODE" }
 }
 
@@ -87,7 +87,7 @@ if ($SkipVlm) {
   Step 4 'embedded VLM runtime (ollama + 2 models, ~11GB)'
   $a2 = @('-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'permission-plugin/vendor/setup-runtime.ps1'))
   if ($Proxy) { $a2 += @('-Proxy', $Proxy) }
-  & powershell @args2
+  & powershell @a2
   if ($LASTEXITCODE -ne 0) { throw "setup-runtime.ps1 failed with exit code $LASTEXITCODE" }
 }
 
