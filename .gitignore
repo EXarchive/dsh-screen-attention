@@ -63,3 +63,7 @@ permission-plugin/out/status-test/
 
 # 提交信息临时文件
 out/commit-msg.txt
+
+# 运行时状态（插件每次动作都会写）
+out/status/state.json
+out/status/events.jsonl
