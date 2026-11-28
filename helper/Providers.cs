@@ -262,7 +262,15 @@ static class Providers
                             opts.EnableMemoryPattern = true;      // 复用内存规划（原来 false：每帧重规划）
                             opts.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
                             opts.EnableCpuMemArena = true;
-                            opts.AppendExecutionProvider_DML(0);
+                            // SA_DML_DEVICE 指定用哪个 DX12 适配器。
+                            // 本机 Win32_VideoController 顺序是 [虚拟显示, RTX 5070 Ti, Intel Graphics]，
+                            // 但 DML 的 device id 是它自己枚举的顺序 —— 默认 0 未必是独显。
+                            // 用环境变量逐个试，靠实测性能判断谁在干活。
+                            {
+                                int devId = 0;
+                                try { var dv = Environment.GetEnvironmentVariable("SA_DML_DEVICE"); if (!string.IsNullOrEmpty(dv)) devId = int.Parse(dv); } catch { }
+                                opts.AppendExecutionProvider_DML(devId);
+                            }
                             break;
                         case "openvino":
                         case "qnn":
