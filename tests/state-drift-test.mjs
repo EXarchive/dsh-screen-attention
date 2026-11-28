@@ -20,12 +20,12 @@ let fails = []
 }
 
 // ---- B: refs 归零 ----
-const st0 = await tools.get('saperm_status').execute({})
+const st0 = await tools.get('saperm_health').execute({})
 await tools.get('saperm_health').execute({})
 await sleep(300)
-const st1 = await tools.get('saperm_status').execute({})
+const st1 = await tools.get('saperm_health').execute({})
 console.log('refs: before', JSON.stringify(st0.helper), '-> after control calls', JSON.stringify(st1.helper))
-if (st1.helper.refs !== 0) fails.push('refs 未归零: ' + st1.helper.refs)
+if (st1.helperRefs.refs !== 0) fails.push('refs 未归零: ' + st1.helperRefs.refs)
 
 // ---- A: 浮窗漂移 ----
 const ov = tools.get('saperm_overlay')

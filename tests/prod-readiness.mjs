@@ -84,8 +84,8 @@ await tools.get('saperm_interpret').execute({ action: 'stop' })
 const hStopped = await tools.get('saperm_health').execute({})
 ok('clean stop releases hold & clears mode', hStopped.observation.mode === null && hStopped.observation.holds === 0, JSON.stringify(hStopped.observation))
 await sleep(300)
-const hRefs = await tools.get('saperm_status').execute({})
-ok('helper refs back to 0 (idle shutdown reachable)', hRefs.helper.refs === 0, JSON.stringify(hRefs.helper))
+const hRefs = await tools.get('saperm_health').execute({})
+ok('helper refs back to 0 (idle shutdown reachable)', hRefs.helperRefs.refs === 0, JSON.stringify(hRefs.helperRefs))
 
 // 7. 审计日志
 const hist = await tools.get('saperm_history').execute({ limit: 30 })

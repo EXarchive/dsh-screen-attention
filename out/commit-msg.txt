@@ -1,0 +1,27 @@
+refactor(tools): saperm_status 并入 saperm_health（65 → 64）
+
+## 为什么合并
+status 的 10 个字段里有 4 个（paused / helper / l2 / l3）与 health 重复，
+剩下 6 个也只是"权限门内部状态"。同一个问题（现在什么状态？）分两个工具问，
+调用方还得先猜该问哪个——这本身就是设计债。
+
+## 做法
+把 status 独有的字段全部搬进 health：
+  pausedBy / approvalPolicy / l2ByAgent / l3ByAgent / interruptProtect
+  observeTask / injection / lastSay / helperRefs
+删掉 saperm_status 的注册（24 行）。
+
+health 从 32 个字段涨到 39 个，原 status 的字段一个不少（已断言核对）。
+l2ByAgent / l3ByAgent 从 `[{agent,status}]` 改成 `{agent: status}` 的对象——
+health 里原本的 l2/l3 保留数组形态不动，避免破坏既有调用方。
+
+## 保留 saperm_profile 不合并
+health.scheme 只是摘要（recommended/localOk/gpu/backend/why），
+profile 给的是三档详细对比（modes.local/vision/hybrid 各自的 cost 与 speed）
+加环境清单（providers / cores / availMemMB / 模型清单）。
+信息不重叠，删了就是丢能力。低频诊断和每步自检本来就是两种用法。
+
+## 连带更新
+state-drift-test / prod-readiness / approval-policy-test 三处引用改成 health，
+`helper.refs` 改成 `helperRefs.refs`（避免和 health 原有的 helper 对象撞名）。
+三个测试重跑全过：PASS / 13 条 / 21 passed。

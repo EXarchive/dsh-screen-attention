@@ -56,7 +56,7 @@ policy = 'ask'
 // 新会话（新 agent id）验证 ask 路径不受 never 阶段影响
 const agent2 = { id: 'a2', session: {} }
 const gate2 = (n) => pre({ name: n, agent: agent2 })
-const st = await tools.get('saperm_status').execute({})
+const st = await tools.get('saperm_health').execute({})
 ok('status 暴露 approvalPolicy(最近一次门控观测值)', ['ask', 'never'].includes(st.approvalPolicy), st.approvalPolicy)
 ok('ask: 新会话首次 click 需要审批', gate2('saperm_click').kind === 'ask', gate2('saperm_click'))
 ok('ask: resume 仍需确认', gate2('saperm_resume').kind === 'ask', gate2('saperm_resume'))

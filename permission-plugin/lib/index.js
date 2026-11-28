@@ -1447,30 +1447,6 @@ export function apply(ctx) {
     required: required || ['x', 'y'],
   })
 
-  register({
-    name: 'saperm_status',
-    description: '查看权限模块状态：会话级授权、急停状态、helper 进程状态（观察类，无需审批）',
-    parameters: empty,
-    execute: async () => {
-      const l2 = {}
-      for (const k of state.l2.keys()) l2[k] = state.l2.get(k)
-      const l3 = {}
-      for (const k of state.l3.keys()) l3[k] = state.l3.get(k)
-      try { const ov = await helperCall('overlay_status'); if (ov && typeof ov.open === 'boolean') state.overlayOpen = ov.open } catch {}
-      return {
-        paused: state.paused,
-        pausedBy: state.pausedBy,
-        approvalPolicy: state.approvalPolicy || null,
-        l2ByAgent: l2,
-        l3ByAgent: l3,
-        interruptProtect: state.interruptProtect,
-        observeTask: state.observeTask ? { startedAt: state.observeTask.startedAt, seconds: state.observeTask.seconds, elapsedMs: Date.now() - state.observeTask.startedAt } : null,
-        injection: { interpret: injectSummary(state.interpretInject), infer: injectSummary(state.inferInject) },
-        helper: { online: helperSingleton.online, pid: helperSingleton.pid, refs: helperSingleton.refs, holds: observationHolds },
-        lastSay: state.lastSay || null,
-      }
-    },
-  })
 
   // ============ AI 自主视角：多尺度观察（L1 观察类，免审） ============
   register({
@@ -4514,6 +4490,20 @@ export function apply(ctx) {
         } : null,
         helper: { online: !!helperSingleton.online, pid: helperSingleton.pid || null, sessionId: (h && typeof h.sessionId === 'number') ? h.sessionId : null },
         paused: !!state.paused,
+        // ── 原 saperm_status 的字段：状态自检已并进 health ──
+        // 理由：status 那 10 个字段里有 4 个与 health 重复，"看状态"不该分两个工具问；
+        // 分成两个只会让调用方不知道该问哪一个。
+        pausedBy: state.pausedBy || null,
+        approvalPolicy: state.approvalPolicy || null,
+        l2ByAgent: Object.fromEntries(state.l2),
+        l3ByAgent: Object.fromEntries(state.l3),
+        interruptProtect: state.interruptProtect,
+        observeTask: state.observeTask
+          ? { startedAt: state.observeTask.startedAt, seconds: state.observeTask.seconds, elapsedMs: Date.now() - state.observeTask.startedAt }
+          : null,
+        injection: { interpret: injectSummary(state.interpretInject), infer: injectSummary(state.inferInject) },
+        lastSay: state.lastSay || null,
+        helperRefs: { refs: helperSingleton.refs, holds: observationHolds },
         l3: Array.from(state.l3.entries()).map(([agent, st]) => ({ agent, status: st })),
         l2: Array.from(state.l2.entries()).map(([agent, st]) => ({ agent, status: st })),
         overlayOpen: !!state.overlayOpen,
