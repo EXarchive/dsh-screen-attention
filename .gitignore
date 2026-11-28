@@ -60,3 +60,6 @@ out/*.err
 
 # 测试产物（会写 control.json 等）
 permission-plugin/out/status-test/
+
+# 提交信息临时文件
+out/commit-msg.txt
