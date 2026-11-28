@@ -63,9 +63,11 @@ const fakeReact = {
     props: { ...(props || {}), children: children.length === 1 ? children[0] : children.length ? children : undefined },
   }),
   useState: (init) => {
-    // 依次给：schema / state / err / busy / tick
-    const seq = [fakeSchema, fakeState, null, false, 0]
-    const v = seq[stateIdx % seq.length]
+    // 用一个简单的按调用顺序注入表：前两个是 schema/state，其余用组件自己的初始值。
+    // 之前是固定 [schema,state,null,false,0] 序列，组件一加 state 就错位
+    // （evFilter 拿到 null -> toLowerCase 报错）。
+    const inject = [fakeSchema, fakeState]
+    const v = stateIdx < inject.length ? inject[stateIdx] : init
     stateIdx++
     return [v, () => {}]
   },

@@ -154,8 +154,10 @@ window.__ModuleLoader__.load({
 .sa-led.bad{background:var(--sa-bad)}
 
 /* 分组 */
-.sa-groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px 20px;align-items:start}
-.sa-groups > .sa-group{margin-bottom:0;min-width:0}
+/* 瀑布流：grid 会让矮列下方留大片空白（实测性能列 2 项、视觉流列 5 项，差一半高度）。
+   multi-column 让内容顺着列流，列高自动平衡。 */
+.sa-groups{column-width:330px;column-gap:20px;column-fill:balance}
+.sa-groups > .sa-group{break-inside:avoid;page-break-inside:avoid;margin-bottom:18px}
 .sa-group{animation:sa-in .34s cubic-bezier(.2,.7,.3,1)}
 .sa-ghead{display:flex;align-items:center;gap:8px;margin-bottom:9px}
 .sa-gicon{display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:9px;color:var(--sa-accent);background:linear-gradient(150deg,rgba(77,141,255,.20),rgba(124,92,255,.12));border:1px solid rgba(77,141,255,.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
