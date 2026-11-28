@@ -3420,7 +3420,9 @@ export function apply(ctx) {
   const NARRATE_MODEL = process.env.SA_NARRATE_MODEL || 'qwen2.5vl:7b'
 
   // ===== 内置运行时（vendor/）：插件自带 ollama.exe + 模型，不依赖外部安装 =====
-  const VENDOR_DIR = join(PACKAGE_ROOT, '..', 'vendor')
+  // vendor 现在在插件包内部（permission-plugin/vendor），不再依赖仓库根目录：
+  // git clone 之后插件就是自包含的，装配脚本也在这里。
+  const VENDOR_DIR = join(PACKAGE_ROOT, 'vendor')
   const OLLAMA_DIR = join(VENDOR_DIR, 'ollama')
   const OLLAMA_MODELS_DIR = join(VENDOR_DIR, 'models')
   const OLLAMA_EXE = join(OLLAMA_DIR, 'ollama.exe')
@@ -3528,7 +3530,7 @@ export function apply(ctx) {
       return {
         running: false, started: false,
         reason: '内置运行时未装配：vendor/ollama/ollama.exe 不存在',
-        fix: 'powershell -ExecutionPolicy Bypass -File vendor/setup-runtime.ps1',
+        fix: 'powershell -ExecutionPolicy Bypass -File ' + join(VENDOR_DIR, 'setup-runtime.ps1'),
         exeExpectedAt: OLLAMA_EXE,
       }
     }

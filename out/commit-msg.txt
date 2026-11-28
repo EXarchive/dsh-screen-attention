@@ -1,0 +1,29 @@
+refactor(vendor): 把 ollama 运行时移进插件包内（permission-plugin/vendor），clone 后一条命令补齐
+
+## 为什么移
+之前 vendor 在仓库根，插件通过 join(PACKAGE_ROOT, '..', 'vendor') 引用 —— 插件不是自包含的，
+换个目录层级或单独拷插件就断。
+现在 VENDOR_DIR = join(PACKAGE_ROOT, 'vendor')，11GB 运行时与插件同目录。
+
+## setup-runtime.ps1 重写（这是 clone 后配置不完整的根因）
+旧版要求用户**手动**把 ollama-windows-amd64.zip 下到 %TEMP%，
+否则直接 throw 'missing ... download ollama-windows-amd64.zip first'。
+新版：自动下载 ollama.com 的官方 zip -> 解压 -> 拉两个模型。
+幂等（已存在跳过）、支持 -Proxy / -Force、纯 ASCII（.ps1 编码坑）、关掉进度条（它会让下载慢 10 倍）。
+
+## git 里只放脚本，不放二进制
+11GB（models 8.7GB + ollama 2.1GB）不可能进 git（GitHub 单文件 100MB）。
+.gitignore 改为 permission-plugin/vendor/* 并放行 setup-runtime.ps1；
+git add -n 确认只会加 1 个文件。
+
+## 验证
+用 node 直接跑新代码（绕过运行中的 DSH，它还在用旧 VENDOR_DIR）：
+  look({mode:'understand'}) 返回 {"ms":16390,"text":"这是代码编辑器或集成开发环境（IDE）的界面。"}
+—— ollama 从 permission-plugin/vendor/ollama 启动，模型从 permission-plugin/vendor/models 加载。
+旧的 run-ollama.vbs 保留（writeOllamaLauncher 会按新路径重建它，不影响运行时）。
+README 全部路径同步更新。
+
+## 用户侧效果
+git clone 之后只需一条：
+  powershell -ExecutionPolicy Bypass -File permission-plugin/vendor/setup-runtime.ps1
+之后用到 VLM 时插件自动静默拉起 ollama，DSH 退出自动回收。

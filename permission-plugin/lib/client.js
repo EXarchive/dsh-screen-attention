@@ -218,6 +218,9 @@ window.__ModuleLoader__.load({
 .sa-ev-n{font-weight:500}
 .sa-ev-ms{opacity:.45;font-variant-numeric:tabular-nums;font-size:11px}
 .sa-skipnote{margin:0 0 8px;padding:7px 11px;border-radius:9px;font-size:11.5px;line-height:1.5;color:#ffc46b;background:rgba(255,196,107,.1);border:1px solid rgba(255,196,107,.24)}
+.sa-evfilter{margin-left:auto;width:150px;padding:4px 9px;font-size:11.5px;border-radius:8px;border:1px solid var(--sa-line);background:rgba(127,127,127,.08);color:inherit;outline:none}
+.sa-evfilter:focus{border-color:var(--sa-accent);box-shadow:0 0 0 2px rgba(77,141,255,.14)}
+.sa-evactions{padding:3px 10px;font-size:11px}
 .sa-skel{height:44px;border-radius:14px;margin-bottom:10px;background:linear-gradient(90deg,rgba(127,127,127,.06) 25%,rgba(127,127,127,.13) 37%,rgba(127,127,127,.06) 63%);background-size:200% 100%;animation:sa-shimmer 1.4s linear infinite}
 `
     let cssDone = false
@@ -257,6 +260,8 @@ window.__ModuleLoader__.load({
       const [err, setErr] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
       const [tick, setTick] = React.useState(0)
+      const [evFilter, setEvFilter] = React.useState("")
+      const [evCleared, setEvCleared] = React.useState(false)
 
       React.useEffect(() => { ensureCss() }, [])
 
@@ -461,11 +466,26 @@ window.__ModuleLoader__.load({
               h("div", { className: "sa-ghead" },
                 h("span", { className: "sa-gicon" }, h(Icon, { name: "other", size: 13 })),
                 h("span", { className: "sa-gtitle" }, "最近动作"),
-                h("span", { className: "sa-ghint" }, "最新 " + Math.min(recent.length, 8) + " 条"),
+                h("span", { className: "sa-ghint" },
+                  (() => {
+                    const shown = recent.filter((ev) => !evFilter || String(ev.name || "").toLowerCase().includes(evFilter.toLowerCase()))
+                    return evCleared ? "已清空显示（刷新后回来）" : "显示 " + Math.min(shown.length, 8) + " / " + recent.length + " 条"
+                  })(),
+                ),
+                h("input", {
+                  className: "sa-evfilter", type: "text", placeholder: "筛选工具名…",
+                  value: evFilter, onChange: (e) => setEvFilter(e.target.value),
+                }),
+                h("button", {
+                  className: "sa-refresh sa-evactions", disabled: !recent.length,
+                  onClick: () => setEvCleared((v) => !v),
+                }, evCleared ? "显示" : "清空"),
                 h("span", { className: "sa-gline" }),
               ),
-              h("div", { className: "sa-card" },
-                recent.slice(0, 8).map((ev, i) =>
+              evCleared ? null : h("div", { className: "sa-card" },
+                recent
+                  .filter((ev) => !evFilter || String(ev.name || "").toLowerCase().includes(evFilter.toLowerCase()))
+                  .slice(0, 8).map((ev, i) =>
                   h("div", { key: i, className: "sa-ev" },
                     h("span", { className: "sa-ev-t" }, String(ev.at || "").slice(11, 19) || "—"),
                     h("span", { className: "sa-ev-n" }, String(ev.name || ev.kind || "?").replace(/^saperm_/, "")),

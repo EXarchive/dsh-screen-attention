@@ -3,7 +3,7 @@
 DSH 屏幕感知与桌面操作插件。C# helper（ONNX 本地推理 + WinForms 浮窗）+ JS 工具层（**45 个 `saperm_*` 工具**），通过 stdio JSON-RPC 通信。
 
 - 本地推理：OCR / 物体检测 / 场景分类 / 动漫脸 / 角色识别，0 token 消耗
-- 内置 VLM 运行时（vendor/，可选）：本地看懂画面内容，不依赖系统安装任何东西
+- 内置 VLM 运行时（`permission-plugin/vendor/`，可选）：本地看懂画面内容，不依赖系统安装任何东西
 - 浮窗同框：画面 16:9 在上、讲解字幕在下、状态条最底，三分区不重叠
 - 运行时零控制台：所有子进程静默启动；生命周期全绑定，关一个全关
 
@@ -47,12 +47,12 @@ dotnet build -c Release
 Invoke-WebRequest -Uri "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip" \
   -OutFile "$env:TEMP\ollama-win.zip"
 
-# 2) 一键装配：解压到 vendor/ollama + 拉取模型到 vendor/models
+# 2) 一键装配：下载 ollama 到 permission-plugin/vendor/ollama + 拉模型到 permission-plugin/vendor/models
 #    qwen3-vl:4b（识图/看，3.3GB，零 @@@@ 但 thinking 慢） + qwen2.5vl:7b（讲解，6.0GB，非 thinking）
-powershell -ExecutionPolicy Bypass -File vendor/setup-runtime.ps1
+powershell -ExecutionPolicy Bypass -File permission-plugin/vendor/setup-runtime.ps1
 ```
 
-装配后**无需任何手动启动**：插件调用 VLM 工具时自动探测并静默拉起 `vendor/ollama/ollama.exe`；DSH 退出时自动回收（`dispose` + exit hook）。模型目录经 `OLLAMA_MODELS` 指向 `vendor/models`，与系统安装的 Ollama 完全隔离——本插件不写注册表、不装服务、不进 PATH。
+装配后**无需任何手动启动**：插件调用 VLM 工具时自动探测并静默拉起 `permission-plugin/vendor/ollama/ollama.exe`；DSH 退出时自动回收（`dispose` + exit hook）。模型目录经 `OLLAMA_MODELS` 指向 `permission-plugin/vendor/models`，与系统安装的 Ollama 完全隔离——本插件不写注册表、不装服务、不进 PATH。
 
 ### 4. 验证
 
@@ -164,7 +164,7 @@ powershell -ExecutionPolicy Bypass -File vendor/setup-runtime.ps1
 | 系统 | Windows 10 19041+（helper 为 net9.0-windows WinForms） |
 | 推理后端 | DirectML（默认，iGPU/CPU 均可）；有 NVIDIA 卡时 VLM 走 CUDA |
 | 内存 | helper 全模型加载 ~2.5GB；VLM 常驻 ~3GB 显存/内存 |
-| 磁盘 | helper 源码+build ~243MB（含 ONNX 模型 ~1.6GB）；vendor VLM 运行时 ollama 2.2GB + 模型 8.7GB（可选）；npm 包本身只有 60KB |
+| 磁盘 | helper 源码+build ~243MB（含 ONNX 模型 ~1.6GB）；插件内 VLM 运行时 permission-plugin/vendor/（ollama 2.2GB + 模型 8.7GB，可选，不进 git）；npm 包本身只有 60KB |
 | 性能 | infer 全模式 6.7-6.9fps（DirectML）；VLM 热态 0.8-1.6s/次；静止画面自动降频 CPU<10% |
 
 ## 已知限制：VLM 稳定性与延迟
@@ -186,7 +186,7 @@ powershell -ExecutionPolicy Bypass -File vendor/setup-runtime.ps1
 
 ## 生命周期与安全
 
-- **关一个全关**：DSH 退出 → `dispose()` + exit/SIGINT/SIGTERM hook 杀掉 helper 与 vendor ollama，不留孤儿进程。只杀 `vendor\ollama` 路径下的进程，不碰系统安装的 Ollama。
+- **关一个全关**：DSH 退出 → `dispose()` + exit/SIGINT/SIGTERM hook 杀掉 helper 与 vendor ollama，不留孤儿进程。只杀 `permission-plugin\vendor\ollama` 路径下的进程，不碰系统安装的 Ollama。
 - **零控制台**：helper/Chrome 用 `windowsHide`，ollama 用 VBS 静默启动（`WScript.Shell.Run(..., 0, False)`）。
 - **浮窗不进截图**：`WDA_EXCLUDEFROMCAPTURE`（用户可见，截图/录屏/GDI 捕获看不到）。这样画面区不会递归照镜子，VLM 也不会读到自己刚写的字幕；老系统退 `WDA_MONITOR`。
 - **浮窗自己带画面源**：谁都没开采集时浮窗按 5fps 抓缩略图，`watch` 在跑时让位给它的帧；`overlay_set` 回 `frame.present/stamp` 便于排查黑屏。

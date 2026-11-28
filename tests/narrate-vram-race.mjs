@@ -6,9 +6,17 @@ mod.apply(ctx)
 const sleep = (ms) => new Promise(r => setTimeout(r, ms))
 await sleep(1200)
 const n = tools.get('saperm_narrate')
-const v = tools.get('saperm_vision')
+const v = tools.get('saperm_look')
 const ps = async () => { try { const j = await (await fetch('http://127.0.0.1:11434/api/ps')).json(); return (j.models || []).map(m => m.name + ':' + (m.size_vram / 1073741824).toFixed(1) + 'G') } catch { return null } }
 let fails = []
+// 预热：先单独跑一次识图，把模型加载进显存。
+// 不预热的话第一次 look 要等 7b 冷加载（实测 29.8s），会假失败成"讲解期间超时"。
+console.log('预热识图（不计入断言）…')
+{
+  const t0 = Date.now()
+  await v.execute({ mode: 'understand', prompt: '预热', maxTokens: 8, show: false }).catch(() => { })
+  console.log('  预热耗时', Date.now() - t0, 'ms')
+}
 await n.execute({ action: 'start', seconds: 55, periodMs: 1500 })
 let last = 0
 const deltas = []
@@ -20,7 +28,7 @@ for (let i = 1; i <= 6; i++) {
   console.log('t+' + (i * 9) + 's', JSON.stringify({ n: st.narrations, d: delta, errs: st.errors, maxCycleMs: st.maxCycleMs, lastCycleMs: st.lastCycleMs, models: await ps() }))
   if (i % 2 === 0) {
     const t0 = Date.now()
-    const r = await v.execute({ engine: 'vlm', full: true })
+    const r = await v.execute({ mode: 'understand', prompt: '描述画面', maxTokens: 24, show: false })
     const wall = Date.now() - t0
     console.log('   vision during narrate ->', JSON.stringify({ wallMs: wall, degraded: r.degraded, text: String(r.text || '').slice(0, 18) }))
     if (wall > 20000) fails.push('识图在讲解期间超 20s: ' + wall)

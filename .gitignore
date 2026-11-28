@@ -30,9 +30,9 @@ helper/models/yolov8m.onnx
 *.bin
 .commitmsg.txt
 
-vendor/*
-!vendor/setup-runtime.ps1
-# embedded VLM runtime (ollama.exe + models, ~3GB) - rebuild via vendor/setup-runtime.ps1
+permission-plugin/vendor/*
+!permission-plugin/vendor/setup-runtime.ps1
+# embedded VLM runtime (ollama.exe + models, ~11GB) - rebuild via permission-plugin/vendor/setup-runtime.ps1
 # 实验备份（cookie 重定向探针用，含 profile 状态）
 out/backup-before-redirect/
 # DSH 侧 cookie jar（DPAPI 加密的登录态，绝不入库）
