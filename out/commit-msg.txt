@@ -1,27 +1,17 @@
-refactor(tools): saperm_status 并入 saperm_health（65 → 64）
+refactor(tools): saperm_observe_task_stop 并入 observe_task 的 action:'stop'（64 → 63）
 
-## 为什么合并
-status 的 10 个字段里有 4 个（paused / helper / l2 / l3）与 health 重复，
-剩下 6 个也只是"权限门内部状态"。同一个问题（现在什么状态？）分两个工具问，
-调用方还得先猜该问哪个——这本身就是设计债。
+同一个动作（停止持续观察任务）分成 start / stop 两个工具，调用方还得先查"停止是哪个名字"。
+现在 observe_task({ action: 'start' | 'stop' })，start 是默认。
 
-## 做法
-把 status 独有的字段全部搬进 health：
-  pausedBy / approvalPolicy / l2ByAgent / l3ByAgent / interruptProtect
-  observeTask / injection / lastSay / helperRefs
-删掉 saperm_status 的注册（24 行）。
+做法：把原 stop 的 execute 抽成内部函数 stopObserveTask()，
+observe_task 的 execute 开头分派；删掉注册（20 行）。
+schema 里加了 action 枚举，description 也注明。
 
-health 从 32 个字段涨到 39 个，原 status 的字段一个不少（已断言核对）。
-l2ByAgent / l3ByAgent 从 `[{agent,status}]` 改成 `{agent: status}` 的对象——
-health 里原本的 l2/l3 保留数组形态不动，避免破坏既有调用方。
+连带更新 ai-link（3 处）和 control-plane（1 处）的引用，两个测试重跑 PASS。
 
-## 保留 saperm_profile 不合并
-health.scheme 只是摘要（recommended/localOk/gpu/backend/why），
-profile 给的是三档详细对比（modes.local/vision/hybrid 各自的 cost 与 speed）
-加环境清单（providers / cores / availMemMB / 模型清单）。
-信息不重叠，删了就是丢能力。低频诊断和每步自检本来就是两种用法。
-
-## 连带更新
-state-drift-test / prod-readiness / approval-policy-test 三处引用改成 health，
-`helper.refs` 改成 `helperRefs.refs`（避免和 health 原有的 helper 对象撞名）。
-三个测试重跑全过：PASS / 13 条 / 21 passed。
+## 为什么没有继续收敛剩下 6 个观察工具
+frames / infer / interpret / narrate / vision_stream / watch 合计约 1150 行，
+参数模型各不相同（有的 start/stop/status，有的带 fps、rounds、ttl、注入策略）。
+把它们塞进一个 watch 的 action 分派，需要搬动上千行逻辑——
+换来的只是"工具清单少几行"，而风险是整条观察链路（本插件最核心的能力）。
+按"改坏了比不改更糟"处理：先不动，等真有调用方嫌乱时再按实际用法收敛。

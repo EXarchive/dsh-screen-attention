@@ -89,7 +89,7 @@ const before = injected;
 // 注入门用 control.effective() 断言 + 一次真实注入尝试（observe_task 启动消息）。
 const t = await tools.get('saperm_observe_task').execute({ seconds: 1, reportEveryMs: 60000, maxReports: 0 });
 await new Promise((r) => setTimeout(r, 300));
-await tools.get('saperm_observe_task_stop').execute({}).catch(() => { });
+await tools.get('saperm_observe_task').execute({ action: 'stop' }).catch(() => { });
 say({ step: 'inject-gate', started: t && (t.ok !== false), injectedDelta: injected - before });
 chk('注入关闭时不产生注入', injected - before === 0, 'delta=' + (injected - before));
 

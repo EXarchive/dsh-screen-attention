@@ -2291,10 +2291,11 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_observe_task',
-    description: '启动持续观察任务（防打断模式）：自动开启防打断状态 + 持续采集 + 打开注意力小窗，按秒级周期汇报屏幕变化摘要、按图级周期抓取屏幕图像（生成图路径注入会话），到任务时长后自动关闭防打断并收尾。时长由 AI 按当前任务决定（seconds 入参），默认 180 秒。观察类机制，无需审批',
+    description: '连续观察任务（action=start 启动 / stop 停止）。启动时自动开启防打断状态 + 持续采集 + 打开注意力小窗，按秒级周期汇报屏幕变化摘要、按图级周期抓取屏幕图像（生成图路径注入会话），到任务时长后自动关闭防打断并收尾。时长由 AI 按当前任务决定（seconds 入参），默认 180 秒。观察类机制，无需审批',
     parameters: {
       type: 'object',
       properties: {
+        action: { type: 'string', enum: ['start', 'stop'], description: 'start（默认）启动任务；stop 立即停止当前任务并收尾（原 saperm_observe_task_stop 已并入这里）' },
         seconds: { type: 'integer', description: '任务时长（秒），AI 按任务需要决定；默认 180' },
         intervalMs: { type: 'integer', description: '采集间隔毫秒（默认 800，运动自动提速）' },
         reportEveryMs: { type: 'integer', description: '文字汇报间隔毫秒（默认 10000）' },
@@ -2305,6 +2306,8 @@ export function apply(ctx) {
       },
     },
     execute: async (args) => {
+      // action:'stop' → 停止当前任务（原 saperm_observe_task_stop 的职责，已并入这里）
+      if (String(args.action || '') === 'stop') return stopObserveTask()
       const secs = Math.min(86400, Math.max(5, Number(args.seconds) || 180))
       const interval = Math.min(5000, Math.max(100, Number(args.intervalMs) || 800))
       const reportEvery = Math.min(120000, Math.max(2000, Number(args.reportEveryMs) || 10000))
@@ -2424,27 +2427,24 @@ export function apply(ctx) {
     },
   })
 
-  register({
-    name: 'saperm_observe_task_stop',
-    description: '手动停止当前持续观察任务并关闭防打断（AI 可结束任务时调用）',
-    parameters: empty,
-    execute: async () => {
-      const task = state.observeTask
-      if (task) {
-        if (task.timer) clearInterval(task.timer)
-        if (task.endTimer) clearTimeout(task.endTimer)
-        state.observeTask = null
-      }
-      state.interruptProtect = false
-      state.link = false
-      try { await helperCall('watch_stop') } catch {}
-      try { await helperCall('overlay_close') } catch {}
-      releaseHold('observe')
-      const shots = (task && task.shots) || state.lastObserveShots || []
-      if (task) state.lastObserveShots = task.shots || []
-      return { stopped: true, interruptProtect: false, shots, shotCount: shots.length, hint: shots.length ? '用 read_image 依次读 shots 里的路径即可描述这段时间的画面变化' : '本次任务没有抓到帧（检查 shotEveryMs）' }
-    },
-  })
+  // 停止持续观察任务（原 saperm_observe_task_stop，已并入 observe_task 的 action:'stop'）。
+  // 抽成函数而不是单独注册：同一个动作分两个工具只会让调用方多猜一次该用哪个。
+  async function stopObserveTask() {
+    const task = state.observeTask
+    if (task) {
+      if (task.timer) clearInterval(task.timer)
+      if (task.endTimer) clearTimeout(task.endTimer)
+      state.observeTask = null
+    }
+    state.interruptProtect = false
+    state.link = false
+    try { await helperCall('watch_stop') } catch {}
+    try { await helperCall('overlay_close') } catch {}
+    releaseHold('observe')
+    const shots = (task && task.shots) || state.lastObserveShots || []
+    if (task) state.lastObserveShots = task.shots || []
+    return { stopped: true, interruptProtect: false, shots, shotCount: shots.length, hint: shots.length ? '用 read_image 依次读 shots 里的路径即可描述这段时间的画面变化' : '本次任务没有抓到帧（检查 shotEveryMs）' }
+  }
 
   register({
     name: 'saperm_locate',
