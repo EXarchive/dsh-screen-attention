@@ -11,7 +11,8 @@ globalThis.window = {
 }
 
 // ── 假 React ──
-const HTML_TAGS = new Set(['div', 'span', 'button', 'input', 'select', 'option', 'svg', 'path', 'rect', 'small', 'i', 'b'])
+// 白名单漏标签就会静默不渲染（em 漏了导致选块的小字说明消失，排查了半天）
+const HTML_TAGS = new Set(['div', 'span', 'button', 'input', 'select', 'option', 'svg', 'path', 'rect', 'small', 'i', 'b', 'em', 'u', 'strong', 'label', 'br', 'hr', 'p'])
 function render(node) {
   if (node == null || node === false) return ''
   if (typeof node === 'string' || typeof node === 'number') return String(node)

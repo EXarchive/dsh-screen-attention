@@ -223,6 +223,15 @@ window.__ModuleLoader__.load({
 .sa-evfilter{margin-left:auto;width:150px;padding:4px 9px;font-size:11.5px;border-radius:8px;border:1px solid var(--sa-line);background:rgba(127,127,127,.08);color:inherit;outline:none}
 .sa-evfilter:focus{border-color:var(--sa-accent);box-shadow:0 0 0 2px rgba(77,141,255,.14)}
 .sa-evactions{padding:3px 10px;font-size:11px}
+.sa-seg{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
+.sa-seg-item{padding:11px 6px 10px;border-radius:11px;border:1px solid rgba(127,127,127,.24);background:rgba(127,127,127,.06);color:inherit;cursor:pointer;text-align:center;transition:border-color .16s,background .16s,box-shadow .16s,transform .12s}
+.sa-seg-item:hover{border-color:rgba(127,127,127,.42);background:rgba(127,127,127,.1)}
+.sa-seg-item:active{transform:scale(.97)}
+.sa-seg-item b{display:block;font-size:12.5px;font-weight:650;letter-spacing:.01em}
+.sa-seg-item em{display:block;font-style:normal;font-size:9.5px;opacity:.5;margin-top:4px;letter-spacing:.02em}
+.sa-seg-item.on{border-color:var(--sa-accent);background:linear-gradient(150deg,rgba(77,141,255,.2),rgba(124,92,255,.12));box-shadow:0 0 0 2px rgba(77,141,255,.18),inset 0 1px 0 rgba(255,255,255,.08)}
+.sa-seg-item.on em{opacity:.75}
+.sa-seg-item:disabled{opacity:.5;cursor:default}
 .sa-skel{height:44px;border-radius:14px;margin-bottom:10px;background:linear-gradient(90deg,rgba(127,127,127,.06) 25%,rgba(127,127,127,.13) 37%,rgba(127,127,127,.06) 63%);background-size:200% 100%;animation:sa-shimmer 1.4s linear infinite}
 `
     let cssDone = false
@@ -397,6 +406,35 @@ window.__ModuleLoader__.load({
             }),
           )
         }
+        // compute.device 用大选块而不是下拉：4 个选项要同时看见，
+        // 而且每个的代价不同（最快/兼容/需要额外包），下拉里只显示一个词没法比较。
+        if (c.path === "compute.device") {
+          const OPTS = [
+            { v: "auto", name: "自动", sub: "有 GPU 就用" },
+            { v: "cpu", name: "CPU", sub: "兼容优先" },
+            { v: "gpu", name: "GPU", sub: "识别最快" },
+            { v: "npu", name: "NPU", sub: "需额外包" },
+          ]
+          return h("div", { key: c.path, className: "sa-row col" },
+            h("div", { className: "sa-row-top" }, h("span", { className: "sa-label" }, c.label)),
+            c.desc ? h("div", { className: "sa-desc" }, c.desc) : null,
+            h("div", { className: "sa-seg" },
+              OPTS.map((o) =>
+                h("button", {
+                  key: o.v,
+                  className: "sa-seg-item" + (String(v) === o.v ? " on" : ""),
+                  disabled: busy,
+                  onClick: () => patch(c.path, o.v),
+                  title: o.sub,
+                },
+                  h("b", null, o.name),
+                  h("em", null, o.sub),
+                ),
+              ),
+            ),
+          )
+        }
+
         // sel：下拉 + 说明
         const sel = h("select", {
           className: "sa-sel", value: v ?? "", disabled: busy,
