@@ -118,10 +118,10 @@ saperm_look {mode:"understand"}  ~10s   VLM 看懂画面（需要 VLM 运行时�
 | 模型 | `@@@@` | 单帧耗时 | 用途 |
 |---|---|---|---|
 | `qwen3-vl:4b` | 0/6 | 6–13s（thinking，`think:false` 被 ollama 忽略） | 识图 / 看 |
-| `qwen2.5vl:7b` | 0/7 | 1.5–8.3s（非 thinking） | 实时讲解 |
+| `qwen2.5vl:3b` | 0/3 | 1.1–1.3s（非 thinking） | 实时讲解 |
 
 ### 每次识别都是"全新的"
-识别类调用（`saperm_vision` / `vlm` / `look`）默认 `keep_alive: 0`：请求结束即卸载模型，
+识别类调用（`look({mode:"understand"})`）默认 `keep_alive: 0`：请求结束即卸载模型，
 上一帧的 KV / 提示缓存不可能影响下一次，也顺手掐死 `@@@@` 的传染链。代价是每次多一次加载（7b ≈ 1–2s，4b ≈ 2–4s）。
 讲解不带"上次讲了什么"，每帧独立判断；讲解期间所有 VLM 调用复用讲解模型，避免两个模型在显存里互相驱逐。
 
@@ -173,5 +173,5 @@ node scripts/audit.mjs
 | `thread-gen-test` | 采集线程世代号（停后立刻启不双线程，`stats.loops`） |
 | `shared-buffer-smoke` | 60fps 采集下 7 个慢消费者不撕裂 |
 | `narrate-budget` | 短窗口讲解（首轮不计入时长预算） |
-| `vision-probe` | `saperm_vision` 识图（零副作用） |
+| `vision-ladder` | 三档成本梯度（peek/read/understand）|
 - 历史教训见 `docs/RETROSPECTIVE.md`，版本记录见 `CHANGELOG.md`。
