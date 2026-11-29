@@ -23,11 +23,15 @@ const exam = names.filter((n) => n.startsWith('exam_'))
 let ok = true;
 const chk = (n, c, e = '') => { console.log((c ? '  ✓ ' : '  ✗ ') + n + (e ? '  ' + e : '')); if (!c) ok = false }
 
-chk('工具总数 ≥ 59', names.length >= 59, 'count=' + names.length)
+// exam_* 改成按需加载后默认只有 saperm_*（50 个）；SA_EXAM=1 时才是 63
+  chk('工具总数 ≥ 50', names.length >= 50, 'count=' + names.length)
 chk('saperm_* 仍在', saperm.length >= 46, 'count=' + saperm.length)
-chk('exam_* 已挂进来（含 exam_status）', exam.length >= 11, 'count=' + exam.length + ' → ' + exam.join(','))
+// exam 模块默认按需加载（SA_EXAM=1 才挂），所以期望值是 0
+  // exam 模块按需加载：默认 0 个；设 SA_EXAM=1 时应 >= 11。
+  const examExpected = String(process.env.SA_EXAM || '') === '1' ? exam.length >= 11 : exam.length === 0
+  chk('exam_* 数量符合加载模式（默认0 / SA_EXAM=1 时>=11）', examExpected, 'count=' + exam.length + ' SA_EXAM=' + (process.env.SA_EXAM || ''))
 chk('没有重名', new Set(names).size === names.length)
-for (const need of ['exam_open', 'exam_read', 'exam_fill', 'exam_submit', 'exam_verify', 'exam_sweep', 'exam_bank', 'exam_desktop', 'exam_smoke', 'exam_probe']) {
+for (const need of ((exam.length > 0) ? ['exam_open', 'exam_read', 'exam_fill', 'exam_submit', 'exam_verify', 'exam_sweep', 'exam_bank', 'exam_desktop', 'exam_smoke', 'exam_probe'] : [])) {
   chk('有 ' + need, tools.has(need))
 }
 chk('审批门已注册', events.includes('tools/pre-execute'), JSON.stringify(events))

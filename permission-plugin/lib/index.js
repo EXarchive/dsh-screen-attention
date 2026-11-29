@@ -4671,6 +4671,12 @@ export function apply(ctx) {
   // 分成两个包就是两套 helper 客户端、两套输入栈、两次挂载；合成一个包后 exam_* 与 saperm_* 同源。
   // 为什么默认不加载：用户已经不用答题了；这坨 6108 行 + 13 个工具白占工具面。
   // 要恢复：设 SA_EXAM=1（或 control 里 exam.enabled=true）再重启。
+  //
+  // ⚠️ 已知风险：exam/tools.js 自己也 `ctx.on('tools/pre-execute')`（管 exam_* 写动作），
+  // 而主插件的门在同一事件上（管 saperm_* 的 L2/L3）。如果 DSH 的 waterfall 是
+  // "后注册覆盖先注册"，那么 SA_EXAM=1 时 exam 的门会把主插件的门盖掉 ——
+  // 表现是 saperm_click 不再需要审批。默认不加载 exam，所以日常路径不受影响。
+  // 真要用 exam 时，先手工确认一次 saperm_click 还会不会 ask。
   const examWanted = (() => {
     try {
       if (String(process.env.SA_EXAM || '') === '1') return true

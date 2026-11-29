@@ -75,6 +75,8 @@ for (const [name, args] of shouldFail) {
 {
   const r = await call('exam_goto', { view: '', dryRun: true });
   say({ kind: 'exam', name: 'exam_goto', ok: r && r.ok, reason: r && r.reason, note: String((r && (r.error || r.hint)) || '').slice(0, 60) });
+  // exam_* 默认不加载；没这个工具时这条无从验证，按跳过处理而不是失败
+  if (!tools.get('exam_goto')) { console.log('  - exam_goto 跳过（exam 模块未加载）'); } else
   chk('exam_goto 空 view 不会乱点', !!(r && (r.ok === false || r.dryRun === true || r.found === false)), JSON.stringify(r).slice(0, 120));
 }
 
