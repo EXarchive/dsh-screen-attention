@@ -62,6 +62,7 @@ window.__ModuleLoader__.load({
       { key: "perf", title: "性能", hint: "算力与速度（含运算设备）", match: (p) => p === "perf" || p === "turbo" || p.startsWith("localModel.") || p.startsWith("compute.") },
       { key: "vision", title: "视觉流", hint: "持续观察", match: (p) => p.startsWith("vision.") },
       { key: "inject", title: "会话注入", hint: "回传通道", match: (p) => p.startsWith("inject.") },
+      { key: "narrate", title: "讲解", hint: "说给人听", match: (p) => p.startsWith("narrate.") },
       { key: "input", title: "输入方式", hint: "三种后端", match: (p) => p.startsWith("input.") },
       { key: "overlay", title: "浮窗", hint: "屏幕叠层", match: (p) => p.startsWith("overlay.") },
       { key: "guard", title: "安全", hint: "空闲与保护", match: (p) => p.startsWith("guard.") },
@@ -72,6 +73,7 @@ window.__ModuleLoader__.load({
     const ICONS = {
       perf: "M13 2 4.5 13.5h6L9 22l8.5-11.5h-6L13 2Z",
       vision: "M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Zm10 2.6a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2Z",
+      narrate: "M3 10v4h4l5 4V6L7 10H3Zm12.5-2.5a5 5 0 0 1 0 9M18 5a9 9 0 0 1 0 14",
       inject: "M4 4h16v10H8l-4 4V4Z",
       input: "M6 3h9l4 4v14H6V3Zm3 9h7M9 15h7",
       overlay: "M3 5h18v12H3zM8 21h8",
