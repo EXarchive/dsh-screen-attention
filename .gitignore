@@ -71,3 +71,6 @@ out/status/events.jsonl
 out/preview-panel.html
 out/preview-*.png
 out/preview-*.jpg
+
+# 插件测试期间的运行时状态（control.json / events.jsonl / state.json）
+permission-plugin/out/
