@@ -4669,11 +4669,25 @@ export function apply(ctx) {
   // ============ 答题模块（融合自 dsh-exam-autopilot） ============
   // 为什么合进来：答题与屏幕插件共用同一条底层——SaHelper 注入、窗口/前台控制、隔离浏览器。
   // 分成两个包就是两套 helper 客户端、两套输入栈、两次挂载；合成一个包后 exam_* 与 saperm_* 同源。
-  try {
-    setExamHelperBridge((cmd, args, timeoutMs) => helperCall(cmd, args, timeoutMs), () => !!helperSingleton.online)
-    applyExam(ctx)
-    console.log('[sa-perm] 答题模块已挂载（exam_* 工具）')
-  } catch (e) {
-    console.log('[sa-perm] 答题模块挂载失败: ' + ((e && e.message) || e))
+  // 为什么默认不加载：用户已经不用答题了；这坨 6108 行 + 13 个工具白占工具面。
+  // 要恢复：设 SA_EXAM=1（或 control 里 exam.enabled=true）再重启。
+  const examWanted = (() => {
+    try {
+      if (String(process.env.SA_EXAM || '') === '1') return true
+      const eff = control ? control.effective() : null
+      return !!(eff && eff.exam && eff.exam.enabled)
+    } catch { return false }
+  })()
+  if (examWanted) {
+    // 动态 import：只在真要挂载时才解析那 6108 行
+    Promise.all([import('./exam/tools.js'), import('./exam/core/input/helper.mjs')])
+      .then(([toolsMod, helperMod]) => {
+        helperMod.setHelperBridge((cmd, args, timeoutMs) => helperCall(cmd, args, timeoutMs), () => !!helperSingleton.online)
+        toolsMod.apply(ctx)
+        console.log('[sa-perm] 答题模块已挂载（exam_* 工具，SA_EXAM=1）')
+      })
+      .catch((e) => console.log('[sa-perm] 答题模块挂载失败: ' + ((e && e.message) || e)))
+  } else {
+    console.log('[sa-perm] 答题模块未加载（设 SA_EXAM=1 可恢复，省 6108 行 / 13 个工具）')
   }
 }

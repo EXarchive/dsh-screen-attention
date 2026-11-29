@@ -29,7 +29,8 @@ export const DEFAULT_CONTROLS = {
   // 人和录屏观众都能立刻发现「它要点错地方了」。
   // autoOnAction 默认关 —— 持续讲解每 6 秒跑一次 VLM，开销大，按需开。
   narrate: { beforeAction: true, autoOnAction: false },
-  exam: { preferUia: true, bankWrite: true },
+  // enabled：答题模块（exam_* 13 个工具 / 6108 行）默认不加载。要恢复设 true 或 SA_EXAM=1。
+  exam: { enabled: false, preferUia: true, bankWrite: true },
   guard: { requireIdleMs: 1500 },
 };
 
