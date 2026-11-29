@@ -108,6 +108,54 @@ saperm_look {mode:"understand"}  ~10s   VLM 看懂画面（需要 VLM 运行时�
 
 ---
 
+## 已知限制：Intel NPU 在本机不可用
+
+面板的「模型运算设备」有 `npu` 选项，硬件和软件栈都能装通，但**本机实测跑不起来**。
+
+### 已经打通的（不是配置问题）
+- 硬件：Intel AI Boost（`PCI\VEN_8086&DEV_AD1D`，状态 OK）
+- 驱动：32.0.100.5600（Windows ML 要求 ≥ 32.0.100.4239，满足）
+- CPU：Core Ultra 9 275HX = Arrow Lake-HX（要求 15 代+，满足）
+- OS：build 26300（要求 24H2+，满足）
+- OpenVINO EP：`Microsoft.WinML.Intel.OpenVINO.EP.Framework.2 / 2.1080.97.0`，
+  通过 `ExecutionProviderCatalog` 能 `NotReady -> Ready`、能 `RegisterCertified`、
+  `SetEpSelectionPolicy(MAX_EFFICIENCY)` 也确实把任务交给了 `intel_npu` 插件
+
+### 卡在哪
+```
+OnnxRuntimeException: [ErrorCode:ShapeInferenceNotRegistered]
+  -> src\plugins\intel_npu\src\plugin\src\plugin.cpp:560
+  -> Compilation failed. Level0 pfnCreate2 result: ZE_RESULT_ERROR_INVALID_ARGUMENT, code 0x78000004
+Windows 事件日志: Critical Error / ZE_RESULT_ERROR_INVALID_ARGUMENT / The process was terminated
+```
+`pfnCreate2` 是 **Level Zero 初始化**。也就是说 NPU 侧的编译器还没开始编译图，
+驱动内部就先拒绝了。`Got negative shape dim bound: -9223372036854775808`
+（INT64_MIN = ONNX 的"未知维度"哨兵）只是这个失败的下游表现。
+
+### 三重验证，排除了"模型问题"
+| 试验对象 | 结果 |
+|---|---|
+| 极简模型（Conv+Relu+GAP+Flatten，4 节点，输入 `[1,3,32,32]` 全静态） | **崩** |
+| `yolov8n.onnx`（输入 `[1,3,640,640]`，ONNX shape inference 483 张量**零未知维度**） | **崩** |
+| 重启系统后重试极简模型 | **仍然崩** |
+
+对比 `ch_PP-OCRv4_det_infer.onnx` 确实有 337/671 个未知维度张量，
+但既然全静态的模型也崩，**dynamic shape 不是根因**。
+
+### 现在的行为
+NPU 请求会**自动熔断 + 回退**，不影响正常使用：
+- 尝试前写 `%TEMP%\sahelper-npu\probing.marker`，成功建 session 才删
+- 崩溃后进程被终止，但 marker 留下 → 下次直接跳过 NPU，走 GPU/CPU
+- `saperm_health().compute` 会返回 `npuKnownBad` / `lastNpuError` / `note` 说明原因
+
+想再试一次（比如更新了驱动/EP）：删掉 `%TEMP%\sahelper-npu\probing.marker` 即可。
+
+### 结论
+不是模型问题、不是配置问题、不是 dynamic shape 问题，是 **Intel NPU 驱动（Level Zero）
+与 OpenVINO EP 的接口层不兼容**。等 Intel 更新驱动或 EP 组合后再试；
+在此之前用 `auto` / `gpu` / `cpu` 三档都正常（GPU 实测 4.7s/张全屏 OCR）。
+
+---
 ## 已知限制：VLM 稳定性与延迟
 
 ### `@@@@` 退化（全 `@` 输出）

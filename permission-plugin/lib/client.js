@@ -418,6 +418,16 @@ window.__ModuleLoader__.load({
           return h("div", { key: c.path, className: "sa-row col" },
             h("div", { className: "sa-row-top" }, h("span", { className: "sa-label" }, c.label)),
             c.desc ? h("div", { className: "sa-desc" }, c.desc) : null,
+            // NPU 熔断时给出原因：人需要知道"为什么选了没生效"，而不是只看到值回不去
+            // 选 npu 时给出本机的实测结论。这是固定事实（不是动态状态）：
+            // Intel NPU 驱动在本机对任何模型都在 Level Zero 初始化阶段失败，
+            // 连 4 节点的 Conv+Relu 全静态模型都编不过，重启系统也没用。
+            (String(v) === "npu")
+              ? h("div", { className: "sa-skipnote", style: { marginTop: "8px" } },
+                  "本机 NPU 实测不可用：Intel 驱动在 Level Zero 初始化阶段报 ZE_RESULT_ERROR_INVALID_ARGUMENT " +
+                  "（连 4 节点全静态模型都编不过，重启无效）。选 npu 会自动回退到 GPU，功能不受影响。" +
+                  "详见 README「已知限制：Intel NPU」。")
+              : null,
             h("div", { className: "sa-seg" },
               OPTS.map((o) =>
                 h("button", {

@@ -4500,6 +4500,23 @@ export function apply(ctx) {
           backend: prof.env ? prof.env.backend : null,
           why: prof.reasons || [],
         } : null,
+        // 模型运算设备 + NPU 的真实状态。
+        // 面板选了 npu 却不能用时，人需要知道**为什么**，而不是只看到"没生效"。
+        compute: {
+          device: (() => { try { const e = control && control.effective ? control.effective() : null; return e && e.compute ? e.compute.device : 'auto' } catch { return 'auto' } })(),
+          backend: prof && prof.env ? prof.env.backend : null,
+          epName: prof && prof.env ? prof.env.epName : null,
+          npuOk: !!(prof && prof.env && prof.env.npuOk),
+          npuKnownBad: !!(prof && prof.env && prof.env.npuKnownBad),
+          winml: prof && prof.env ? prof.env.winml : null,
+          lastNpuError: prof && prof.env ? prof.env.lastNpuError : null,
+          note: (() => {
+            const env = (prof && prof.env) || {}
+            if (!env.npuKnownBad) return null
+            return 'NPU 已熔断：上一次尝试时 Intel NPU 驱动报 ZE_RESULT_ERROR_INVALID_ARGUMENT 直接终止了进程（Windows 事件日志 Critical Error）。' +
+              '当前自动回退到 GPU/CPU。清掉 marker 可重试一次：删除 ' + (env.npuMarker || '%TEMP%\\sahelper-npu\\probing.marker')
+          })(),
+        },
         helper: { online: !!helperSingleton.online, pid: helperSingleton.pid || null, sessionId: (h && typeof h.sessionId === 'number') ? h.sessionId : null },
         paused: !!state.paused,
         // ── 原 saperm_status 的字段：状态自检已并进 health ──
