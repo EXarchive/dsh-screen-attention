@@ -69,4 +69,4 @@
 | `saperm_look` | 三档统一入口（peek/read/understand） | ~~只有 VLM~~ |
 | `saperm_act` | 目标级动作（按文本，不传坐标） | ~~坐标点击~~ |
 | `saperm_hid` | 虚拟 HID 设备管理 | ~~隐藏窗口~~ |
-| `saperm_see` / `saperm_vision` | ⚠️ 与 `look` 重叠，**待收敛**（见 ADR 待办） | — |
+| ~~`saperm_see` / `saperm_vision`~~ | **已删除**（v1.22 并入 `saperm_look`：peek=截图、read=OCR+元素、understand=VLM） | — |

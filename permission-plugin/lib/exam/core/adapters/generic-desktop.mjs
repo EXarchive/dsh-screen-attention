@@ -317,7 +317,7 @@ export const genericDesktop = {
    * 执行方式（上层 agent 侧）：
    *   1. 依次执行 steps：click → saperm_click(x,y)；hotkey → saperm_hotkey(keys)；
    *      type → saperm_type(text)
-   *   2. 立刻按 verify 回读：saperm_vision(engine='ocr', 区域=verify.region)，
+   *   2. 立刻按 verify 回读：saperm_look({mode:"read"}, 区域=verify.region)，
    *      看到 verify.expect（选项字母/判断题词/键入的文字）才算生效
    *   3. 回读不中就重试一次（坐标可能因为滚动/弹窗过期），仍不中就把这题标 unverified 并停，
    *      不要把"没生效"当"已答完"继续往下走

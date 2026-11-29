@@ -1,5 +1,28 @@
 # Changelog (dsh-screen-attention)
 
+> **工具名对照表**（看历史条目之前先读这张表）
+>
+> 下面这些名字在历史条目里出现过，但**已经不存在了**。查它们现在是哪个工具：
+>
+> | 历史名 | 现在的用法 |
+> |---|---|
+> | `saperm_vision` / `saperm_recognize` | `saperm_look({ mode: "read" })`（本地 OCR+元素）或 `{ mode: "understand" }`（VLM） |
+> | `saperm_glance` / `saperm_see` | `saperm_look({ mode: "peek" })`（只截图不解析） |
+> | `saperm_vlm` | `saperm_look({ mode: "understand", prompt })` |
+> | `saperm_status` | 并入 `saperm_health`（含 helper 在线、模型、scheme、compute 诊断） |
+> | `saperm_observe_task_stop` | `saperm_observe_task({ action: "stop" })` |
+> | `saperm_watch_start` / `_stop` / `_status` / `_link` | `saperm_watch({ action: "start" / "stop" / "status" / "link" })` |
+> | `saperm_overlay_open` / `_close` / `_set` | `saperm_overlay({ action: "open" / "close" / "set" })` |
+> | `saperm_infer_start` / `_stop` / `_status` | `saperm_infer({ action: "start" / "stop" / "status" })` |
+> | `saperm_interpret_start` / `_stop` | `saperm_interpret({ action: "start" / "stop" })` |
+> | `saperm_frames_start` / `_stats` / `_stop` | `saperm_frames({ action: "start" / "stats" / "stop" })` |
+> | `saperm_stream_start` / `_stop` | `saperm_stream({ action: "start" / "stop" })` |
+> | `saperm_char_*`（多工具） | `saperm_char({ action: ... })` |
+> | `saperm_excel_goto` / `_write` / `_read` | `saperm_excel({ action: "goto" / "write" / "read" })` |
+>
+> 合并发生在 v1.20-v1.22 的工具收敛（65 → 63）：多个入口合成单工具 + `action` 参数。
+> 历史条目的行文保持原样不改——它是当时的事实记录。
+
 ## v1.23.2 (2026-11-18) — 活体验收揪出的两个真缺陷（浏览器运行时锁库 / scan 说假话）
 
 上一轮的 62 项回归全绿，但那些是 mock ctx + 独立 profile 跑的。直接调活体实例（DSH 12:53 重启后已在跑 v1.23.1）立刻暴露两条：

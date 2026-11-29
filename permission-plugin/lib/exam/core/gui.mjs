@@ -22,7 +22,7 @@
  *
  * ── 坐标系 ────────────────────────────────────────────────────────────
  * template.regions、template.optionSlots、OCR 返回的行，默认都按
- * **屏幕绝对坐标**理解（saperm_view / saperm_locate / saperm_vision 返回的
+ * **屏幕绝对坐标**理解（saperm_view / saperm_locate / saperm_look 返回的
  * 就是屏幕坐标，planAnswer 产出的 x/y 因此可以直接喂给 saperm_click）。
  * 如果你手里是"窗口内相对坐标"：构造时传 coords:'window'，并把
  * screenshot.rect（这个窗口在屏幕上的位置）一起给出来，本类会把偏移加回去。
@@ -473,7 +473,7 @@ export function listTemplates(dir) {
  * 内置模板。坐标一律写 0 = "未标定"：宁可 planAnswer 报"坐标缺失"，
  * 也不要让脚本按 0,0 去点屏幕左上角（事故 B）。
  * 校准方法：对目标窗口跑 saperm_view 截图 + saperm_locate('A.') 读实际坐标，
- * 或者用 saperm_vision(engine='ocr') 拿每个选项框的 rect，抄进 optionSlots。
+ * 或者用 saperm_look({mode:"read"}) 拿每个选项框的 rect，抄进 optionSlots。
  */
 export const BUILTIN_TEMPLATES = [
   {
@@ -621,7 +621,7 @@ export class GuiBridge {
 
   /**
    * 读一个区域的行。ocr 由外部注入 —— 插件里不自己调 OCR/截屏，
-   * 这样同一份代码在宿主（saperm_vision）和离线回放（假 OCR）里跑法一致。
+   * 这样同一份代码在宿主（saperm_look）和离线回放（假 OCR）里跑法一致。
    */
   async readRegion(name) {
     if (!this.ocr) {

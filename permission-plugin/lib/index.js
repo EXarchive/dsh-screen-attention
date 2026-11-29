@@ -1074,6 +1074,58 @@ export function apply(ctx) {
   //   scale=1.0 -> 176ms / 172ms（稳定 150-250ms）
   //   scale=0.7 -> 237ms / 648ms（第二轮稳定偏慢）
   // PaddleOCR 的 det 模型自己会把输入 resize 到固定尺寸，预缩一遍只是多一次重采样。
+  // 哪些工具值得预告：只挑"会改变屏幕状态"的。
+  // 观察类（look/view/detect/ocr...）不预告 —— 它们不改任何东西，读出来一句
+  // "即将看一下屏幕"只是噪音。
+  const NARRATE_TOOLS = new Set([
+    'saperm_click', 'saperm_doubleclick', 'saperm_drag', 'saperm_scroll',
+    'saperm_type', 'saperm_hotkey', 'saperm_press', 'saperm_stroke',
+    'saperm_act', 'saperm_invoke', 'saperm_activate', 'saperm_topmost',
+    'saperm_clipboard', 'saperm_excel', 'saperm_fill', 'saperm_hid',
+  ])
+  function isNarratable(name) { return NARRATE_TOOLS.has(String(name || '')) }
+
+  // 把调用参数翻译成一句人话。说清"点哪里/打什么/拖到哪"，
+  // 而不是笼统的"即将执行 saperm_click"——后者等于没说。
+  function describeActionForNarrate(name, args) {
+    const a = args || {}
+    const pos = (a.x != null && a.y != null) ? '(' + a.x + ', ' + a.y + ')' : null
+    const cut = (s, n) => { const t = String(s == null ? '' : s); return t.length > n ? t.slice(0, n) + '…' : t }
+    switch (name) {
+      case 'saperm_click': return '即将点击屏幕 ' + (pos || '未指定位置')
+      case 'saperm_doubleclick': return '即将双击 ' + (pos || '未指定位置')
+      case 'saperm_drag':
+        return '即将从 (' + a.x1 + ', ' + a.y1 + ') 拖到 (' + a.x2 + ', ' + a.y2 + ')'
+      case 'saperm_scroll':
+        return '即将滚动 ' + (a.amount > 0 ? '向上 ' : '向下 ') + Math.abs(a.amount || 0) + ' 格'
+      case 'saperm_type':
+        return '即将输入文字「' + cut(a.text, 40) + '」'
+      case 'saperm_hotkey':
+        return '即将按下 ' + (Array.isArray(a.keys) ? a.keys.join(' + ') : String(a.keys || ''))
+      case 'saperm_press':
+        return '即将长按 ' + (a.target === 'key' ? String(a.key || '按键') : (pos || '鼠标')) + ' ' + (a.holdMs || 500) + ' 毫秒'
+      case 'saperm_act':
+        return '即将点击界面上的「' + cut(a.target, 30) + '」'
+      case 'saperm_invoke':
+        return '即将用无障碍接口点击「' + cut(a.name, 30) + '」'
+      case 'saperm_activate':
+        return '即将把窗口「' + cut(a.title || ('hwnd ' + a.hwnd), 30) + '」切到前台'
+      case 'saperm_topmost':
+        return '即将把窗口置顶'
+      case 'saperm_clipboard':
+        return a.action === 'set' ? '即将把文字写入剪贴板' : '即将读取剪贴板'
+      case 'saperm_stroke':
+        return '即将绘制一条轨迹'
+      case 'saperm_excel':
+        return '即将操作 Excel：' + String(a.action || '') + ' ' + String(a.ref || '')
+      case 'saperm_fill':
+        return '即将填表：' + String(a.action || '')
+      case 'saperm_hid':
+        return '即将通过虚拟 HID 设备注入：' + String(a.action || '')
+      default: return null
+    }
+  }
+
   function pickScale(rect, requested) {
     return Number.isFinite(requested) ? Number(requested) : 1
   }
@@ -1322,6 +1374,24 @@ export function apply(ctx) {
         try { appendObservationLog({ type: 'auto_grant', tool: exec.name, policy }) } catch {}
       }
       return next()
+    }
+    // ── 操作前讲解 ──
+    // 每次真正会改变屏幕状态的动作之前，先用语音说清"即将做什么"。
+    // 为什么不阻塞：say 走 helper 的 TTS，等它会把每步操作拖慢 200-600ms；
+    // 这里只发不候，失败也不影响操作本身。
+    if (isNarratable(exec.name)) {
+      try {
+        const eff = control ? control.effective() : null
+        if (eff && eff.narrate && eff.narrate.beforeAction) {
+          const line = describeActionForNarrate(exec.name, exec.args)
+          if (line) helperCall('say', { text: line, speak: true, ms: 2600 }, 5000).catch(() => {})
+          // 操作时自动开实时讲解（默认关：持续跑 VLM 开销大）
+          if (eff.narrate.autoOnAction && !state.narrateAuto) {
+            state.narrateAuto = true
+            helperCall('narrate_start', { seconds: 120, periodMs: 6000 }, 10000).catch(() => {})
+          }
+        }
+      } catch {}
     }
     if (exec.name === 'saperm_resume') {
       return { kind: 'ask', reason: '恢复输入注入需要用户明确确认（AI 不能自行解除急停）' }

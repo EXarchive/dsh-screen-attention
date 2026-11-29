@@ -9,13 +9,13 @@ DSH 屏幕注意力插件 · 权限模块 + 观察引擎（单引擎捆绑架构
 - **L3 高危逐次审批**：`saperm_drag` / `saperm_doubleclick` 每次单独审批。
 - **急停锁**：`saperm_stop` 免审锁定全部注入；急停下注入工具不弹审批直接拒。
 - **恢复需用户确认**：`saperm_resume` 每次弹审批——AI 无法自行解除。
-- **观察免审**：`saperm_status` 随时可查授权与急停。
+- **观察免审**：`saperm_health` 随时可查授权与急停。
 
 ### 观察引擎（单一采集，多个消费端）
 - **单引擎铁律**：helper 内一个 watch 采集循环（GDI 全屏，静止 intervalMs / 运动自动 100ms）是唯一帧源；overlay 小窗画面、变化检测、焦点 OCR 全部消费它。
 - **高频自适应**：静止低频（默认 1000ms，≈1.7% 单核），运动自动提速 100ms（迟滞 3/6 帧防抖）。
 - **变化检测**：稀疏网格（16px 步长/通道差 20/阈值 0.08%）+ 6 帧滑动窗口累计（细变滚动文字也感知）→ 变化率 + 包围盒；change 事件 3s 抑制上报。
-- **多尺度 AI 视角**：`saperm_glance`（全屏大图）与 `saperm_view`{x,y,w,h,scale,maxW,note}（任意区域+缩放）——统一虚拟屏幕坐标，小图 rect 即大图子区域（对应关系天然成立）；图片存 out/sa-view/*.jpg 返回 {path, rect}，不进模型上下文，视觉按需 read_image/vision_describe。
+- **多尺度 AI 视角**：`saperm_look({mode:"peek"})`（全屏大图）与 `saperm_view`{x,y,w,h,scale,maxW,note}（任意区域+缩放）——统一虚拟屏幕坐标，小图 rect 即大图子区域（对应关系天然成立）；图片存 out/sa-view/*.jpg 返回 {path, rect}，不进模型上下文，视觉按需 read_image/vision_describe。
 - **注意力可视化小窗**：无边框 TopMost（SetWindowPos 强制顶层）+ 屏幕缩略画面 + AI 注意力红框 + 注视绿十字 + 底部信息条；可拖动/双击关闭。
   - 打开时自动拉起 watch（autoWatch，关闭自动停止——捆绑）；AI 显式设定（`saperm_view` / `saperm_overlay({action:'set'})`）后自动跟踪让位，否则脏矩形自动驱动红框（AI 自动视线）。
 - **AI 会话语境感知**：`saperm_watch({action:'focus', x, y, w, h})` 焦点区 OCR 增量 diff（added 字段）——对话滚动即感知 AI 自己输出的文本。

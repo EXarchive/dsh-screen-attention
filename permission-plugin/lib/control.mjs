@@ -24,6 +24,11 @@ export const DEFAULT_CONTROLS = {
   // 默认关：装驱动需要管理员且会改设备管理器，不能默认动用户的机器。
   input: { uia: true, native: true, driver: false },
   overlay: { enabled: true, focusBox: true },
+  // narrate：操作时让人知道 AI 在干什么。
+  // beforeAction 默认开 —— 这是可观测性的底线：每次点/输入之前先说出来，
+  // 人和录屏观众都能立刻发现「它要点错地方了」。
+  // autoOnAction 默认关 —— 持续讲解每 6 秒跑一次 VLM，开销大，按需开。
+  narrate: { beforeAction: true, autoOnAction: false },
   exam: { preferUia: true, bankWrite: true },
   guard: { requireIdleMs: 1500 },
 };
