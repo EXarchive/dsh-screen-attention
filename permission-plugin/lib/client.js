@@ -330,7 +330,14 @@ window.__ModuleLoader__.load({
       const last = recent[0] || {}
 
       const helperLed = helper.online === true ? "on" : helper.online === false ? "bad" : "off"
+      // 三态：未启用 / 已启用未就绪 / 就绪。
+      // 之前只有 ready/未就绪两态，input.driver 关着时也显示"未就绪"，
+      // 看起来像坏了，其实只是没开（默认关是故意的：装驱动要管理员权限）。
+      const hidEnabled = String(getPath(values, "input.driver")) === "true"
       const hidOn = !!(guard.hid && guard.hid.ready)
+      // 未启用优先：driver 关着时即使驱动装好了也不会被用到，显示"就绪"同样是误导
+      const hidText = !hidEnabled ? "未启用" : (hidOn ? "就绪" : "未就绪")
+      const hidLed = !hidEnabled ? "off" : (hidOn ? "on" : "bad")
 
       // 哪些分组当前会被跳过（总闸关掉时，组内项写进配置也不会生效）
       const skippedNote = (g) => {
@@ -485,7 +492,7 @@ window.__ModuleLoader__.load({
 
         h("div", { className: "sa-stats" },
           h(Stat, { label: "helper", value: helper.online === true ? "在线" : helper.online === false ? "离线" : "未知", led: helperLed, icon: "input" }),
-          h(Stat, { label: "虚拟 HID", value: hidOn ? "就绪" : "未就绪", led: hidOn ? "on" : "off", icon: "overlay" }),
+          h(Stat, { label: "虚拟 HID", value: hidText, led: hidLed, icon: "overlay" }),
           h(Stat, {
             label: "上次动作",
             value: last.name ? String(last.name).replace(/^saperm_/, "") : "—",
