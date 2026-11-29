@@ -66,3 +66,8 @@ out/commit-msg.txt
 # 运行时状态（插件每次动作都会写）
 out/status/state.json
 out/status/events.jsonl
+
+# 面板离线预览产物（scripts/preview-panel.mjs 生成）
+out/preview-panel.html
+out/preview-*.png
+out/preview-*.jpg
