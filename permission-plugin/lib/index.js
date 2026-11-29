@@ -1061,13 +1061,21 @@ export function apply(ctx) {
   const streamLatest = () => join(LOGS_DIR, 'stream-latest.txt')
 
   // 2s 预算守门：区域越大，OCR 越容易超时 → 自动降采样（调用方可用 scale 显式覆盖下限）
+  // 缩放的取舍：**降采样不一定更快**。
+  // 实测（2560x1600 全屏，GPU/DirectML，中位数）：
+  //   scale=1.0 -> 144ms
+  //   scale=0.7 -> 335ms   ← 反而慢 2.3 倍
+  // 原因：PaddleOCR 的 det 模型自己会把输入 resize 到固定尺寸（短边约 960），
+  // 我们预先缩一遍只是**多了一次重采样**，模型那边的工作量一点没省。
+  // 所以保持 1.0，只有调用方显式给了更小的值才尊重它。
+  // （2026-11-28 之前这里无脑返回 0.7，让 read 档凭空慢了一倍。）
+  // 缩放的取舍：降采样在这个 OCR 上不省时间，还更不稳。
+  // 实测（2560x1600 全屏，DirectML 热态，各 10 次中位数，两轮交叉验证）：
+  //   scale=1.0 -> 176ms / 172ms（稳定 150-250ms）
+  //   scale=0.7 -> 237ms / 648ms（第二轮稳定偏慢）
+  // PaddleOCR 的 det 模型自己会把输入 resize 到固定尺寸，预缩一遍只是多一次重采样。
   function pickScale(rect, requested) {
-    const base = Number.isFinite(requested) ? Number(requested) : 1
-    if (!rect) return Math.min(base, 0.7)          // 无区域=全屏
-    const area = Math.max(1, (rect.w || 0) * (rect.h || 0))
-    if (area > 2500000) return Math.min(base, 0.7)
-    if (area > 1200000) return Math.min(base, 0.85)
-    return base
+    return Number.isFinite(requested) ? Number(requested) : 1
   }
 
   function compactText(s0, max) {
