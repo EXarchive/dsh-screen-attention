@@ -28,7 +28,7 @@ static class Gdi
     {
         IntPtr dc = GetDC(IntPtr.Zero);
         int pw = dc != IntPtr.Zero ? GetDeviceCaps(dc, 118) : 0;
-        if (dc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, dc);
+        if (dc != IntPtr.Zero) Gdi.ReleaseDC(IntPtr.Zero, dc);
         int sm = GetSystemMetrics(0);
         return Math.Max(pw, sm);
     }
@@ -36,8 +36,8 @@ static class Gdi
     public static int ScreenH()
     {
         IntPtr dc = GetDC(IntPtr.Zero);
-        int ph = dc != IntPtr.Zero ? GetDeviceCaps(dc, 117) : 0;
-        if (dc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, dc);
+        int ph = dc != IntPtr.Zero ? Gdi.GetDeviceCaps(dc, 117) : 0;
+        if (dc != IntPtr.Zero) Gdi.ReleaseDC(IntPtr.Zero, dc);
         int sm = GetSystemMetrics(1);
         return Math.Max(ph, sm);
     }
@@ -4821,6 +4821,53 @@ class Program
                     res["rect"] = new { x = 0, y = 0, w, h };
                     return res;
                 }
+            case "display_info":
+            {
+                // 屏幕坐标系全景：三套坐标 + 官方换算公式。
+                // 为什么需要这个：本插件里坐标要跨三套系统 ——
+                //   ① 图片像素（截图 / 网页给的图片 / OCR 输出的框）
+                //   ② 浏览器 CSS 像素 = 逻辑像素（DOM 的 getBoundingClientRect、UIA、WinForms 客户区）
+                //   ③ 屏幕物理像素（SendInput / SetCursorPos / 大部分截图 API）
+                // 三者两两之间都有比例，混用一次就偏几十到几百像素，而且"工具返回 success"看不出来。
+                IntPtr dc = Gdi.GetDC(IntPtr.Zero);
+                int physW = dc != IntPtr.Zero ? Gdi.GetDeviceCaps(dc, 118) : 0;   // DESKTOPHORZRES 物理宽
+                int physH = dc != IntPtr.Zero ? Gdi.GetDeviceCaps(dc, 117) : 0;   // DESKTOPVERTRES 物理高
+                int dpiX = dc != IntPtr.Zero ? Gdi.GetDeviceCaps(dc, 88) : 0;     // LOGPIXELSX（96 = 100%）
+                int dpiY = dc != IntPtr.Zero ? Gdi.GetDeviceCaps(dc, 90) : 0;     // LOGPIXELSY
+                if (dc != IntPtr.Zero) Gdi.ReleaseDC(IntPtr.Zero, dc);
+                // ⚠️ 这个进程设了 PER_MONITOR_AWARE_V2，GetSystemMetrics 返回的是**物理**尺寸，
+                // 不能拿它当"逻辑尺寸"—— 实测 150% 缩放下它照样返回 2560（与 DESKTOPHORZRES 相同），
+                // 于是 physW/logiW 恒等于 1，scale 被算成 1.0，这是本插件早期最容易踩的坑。
+                // 正确做法：scale 由 DPI 推（96 = 100%），logical 由 physical/scale 推。
+                int smW = Gdi.GetSystemMetrics(0);   // DPI-aware 下 = 物理，仅作参考
+                int smH = Gdi.GetSystemMetrics(1);
+                if (physW <= 0) physW = smW > 0 ? smW : 1920;
+                if (physH <= 0) physH = smH > 0 ? smH : 1080;
+                if (dpiX <= 0) dpiX = 96;
+                if (dpiY <= 0) dpiY = 96;
+                double sx = dpiX / 96.0;
+                double sy = dpiY / 96.0;
+                if (sx <= 0) sx = 1.0;
+                if (sy <= 0) sy = 1.0;
+                int logiW = (int)Math.Round(physW / sx);
+                int logiH = (int)Math.Round(physH / sy);
+                return new
+                {
+                    physical = new { w = physW, h = physH },   // 输入注入 / SendInput 用这套
+                    logical = new { w = logiW, h = logiH },    // 浏览器 CSS px、UIA、WinForms 用这套
+                    dpi = new { x = dpiX, y = dpiY },
+                    scale = new { x = Math.Round(sx, 4), y = Math.Round(sy, 4), percent = (int)Math.Round(sx * 100) },
+                    formulas = new
+                    {
+                        cssToPhysical = "physical = css * scale.x",
+                        physicalToCss = "css = physical / scale.x",
+                        imageToPhysical = "physical = image * (physical.w / image.w)",
+                        imageToCss = "css = image * (logical.w / image.w)",
+                    },
+                    // 进程已设 PER_MONITOR_AWARE_V2，上面的数字都是真物理像素，不是被系统缩放过的值
+                    dpiAware = true,
+                };
+            }
             case "health":
                 {
                     // 诊断用：npu 请求时先跑一次 EP 注册，把 WinMlStatus 带进返回值

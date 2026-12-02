@@ -4568,6 +4568,8 @@ export function apply(ctx) {
     execute: async () => {
       let h = null
       try { h = await helperCall('health', {}) } catch (e) { h = { ok: false, error: e.message } }
+      // 屏幕缩放：health 一次调用就把 DPI/缩放比带回来，省掉单独查一次
+      try { if (h && typeof h === 'object') h.displayInfo = await helperCall('display_info', {}, 15000) } catch {}
       // 以 helper 为准校正浮窗状态（用户可能双击关掉了窗，JS 这边布尔值会漂）
       try { const ov = await helperCall('overlay_status'); if (ov && typeof ov.open === 'boolean') state.overlayOpen = ov.open } catch {}
       const prof = await getProfile(false).catch(() => null)
@@ -4586,7 +4588,8 @@ export function apply(ctx) {
         '⑨ preflight 每条读数都可能单独误判；' +
         '⑩ 本插件产物统一在 permission-plugin/runtime/（已被 gitignore），别往别处写；' +
         '⑪ 拖拽式验证码（滑块/拼图）的六个要点见 guidance.slider；' +
-        '⑫ 要登录态先查插件内 jar（saperm_cookies jars/restore），别急着手动登，详见 guidance.login。'
+        '⑫ 要登录态先查插件内 jar（saperm_cookies jars/restore），别急着手动登，详见 guidance.login；' +
+        '⑬ 坐标要换算：health().display.scale 是缩放比，图片/CSS 像素 × 它才是屏幕物理坐标，详见 guidance.scaling。'
       return { READ_ME_FIRST: readMeFirst, ollama: ollamaRuntimeInfo(),
         // 收件箱未读数：插件在你不在场时攒下的消息（视觉变化/观察完成/答题失败…）
         // 一条 health 就能看出"有没有事等我处理"，不必额外轮询
@@ -4650,6 +4653,18 @@ export function apply(ctx) {
             '本插件产生的一切额外文件都在 permission-plugin/runtime/ 下 —— shots（截图）/ logs（日志）/' +
             'state（状态）/ cache（可重建缓存）。不要往仓库根的 out/ 或别处写。' +
             'runtime/ 整个被 gitignore，删掉不影响功能（cache 会自动重建）。要改位置设 SA_RUNTIME_DIR。',
+          scaling:
+            '屏幕缩放（DPI）是"算对了却点偏"的头号原因。本插件涉及三套坐标，别混用：' +
+            '① **图片像素** —— 截图 / 网页图片 / OCR 输出的框，都是这个；' +
+            '② **浏览器 CSS 像素 = 逻辑像素** —— DOM 的 getBoundingClientRect、UIA 的 rect（本插件已×scale 换成物理，直接可用）、WinForms 客户区；' +
+            '③ **屏幕物理像素** —— saperm_click / saperm_drag 要的就是这个。' +
+            '换算：physical = css * scale.x；图片转物理 physical = image * (physical.w / image.w)。' +
+            'scale 从哪来：saperm_health().display.scale（顺带给了 physical/logical/dpi，别再自己算）。' +
+            '⚠️ **DPI-aware 进程里 GetSystemMetrics 返回的是物理像素**，拿它当逻辑尺寸会让 scale 恒等于 1 —— ' +
+            '本插件踩过这个坑，正确做法是 scale = dpi/96。' +
+            '⚠️ **浏览器页面元素的 rect 是 CSS 像素**，直接当屏幕坐标点会偏 scale 倍（150% 时偏 1.5 倍，' +
+            '且偏移量随位置线性增大，看起来像"越远越不准"）。' +
+            '⚠️ 截图缩放（maxW/quality）又叠一层：图宽 ≠ 屏幕宽时，k = physical.w / 图.w。',
           login:
             '需要登录态时的顺序，别一上来就开浏览器手动登：' +
             '① **先查插件内已存的 jar** —— saperm_cookies({action:"jars"}) 列出本插件存过的登录态；' +
@@ -4677,6 +4692,23 @@ export function apply(ctx) {
         },
         helper: { online: !!helperSingleton.online, pid: helperSingleton.pid || null, sessionId: (h && typeof h.sessionId === 'number') ? h.sessionId : null },
         paused: !!state.paused,
+        // 屏幕坐标系：AI 做任何坐标计算前都应该看这里，别自己猜 DPI。
+        // 三套坐标混用是本插件最容易"算对但点偏"的根因。
+        display: (() => {
+          try {
+            const di = h && h.displayInfo
+            if (!di) return null
+            return {
+              physical: di.physical,
+              logical: di.logical,
+              dpi: di.dpi,
+              scale: di.scale,
+              note: di.scale && di.scale.x !== 1
+                ? '本机是 ' + di.scale.percent + '% 缩放：截图/图片像素 × ' + di.scale.x + ' 才是屏幕物理坐标'
+                : '本机 100% 缩放：图片像素 = 屏幕物理坐标，不需要换算',
+            }
+          } catch { return null }
+        })(),
         // ── 原 saperm_status 的字段：状态自检已并进 health ──
         // 理由：status 那 10 个字段里有 4 个与 health 重复，"看状态"不该分两个工具问；
         // 分成两个只会让调用方不知道该问哪一个。
