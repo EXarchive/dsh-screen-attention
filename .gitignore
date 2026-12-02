@@ -84,3 +84,4 @@ permission-plugin/lib/exam/
 # shots（截图）/ logs（日志）/ state（状态）/ cache（可重建缓存）
 permission-plugin/runtime/*
 !permission-plugin/runtime/.gitkeep
+!permission-plugin/runtime/README.md
