@@ -2643,7 +2643,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_click',
-    description: '点击屏幕坐标（L2 普通输入：本会话首次调用需用户授权，之后免审）。holdMs 可控制按住时长（默认 25ms，长按菜单/拖拽起点用）。driver:true 时按钮走虚拟 HID 设备（真实硬件层；定位仍用绝对移动保证精确），失败自动回退 SendInput。',
+    description: '点击屏幕坐标（L2 普通输入：本会话首次调用需用户授权，之后免审）。⚠️ 坐标是**屏幕物理坐标**，不是截图坐标：从 saperm_window({action:"shot"}) 拿到的图要先乘 k=srcW/图宽 换算。能按文本点就别算坐标 —— 用 saperm_act。holdMs 控制按住时长（默认 25ms）。driver:true 走虚拟 HID（需先 saperm_hid init），失败回退 SendInput。',
     parameters: {
       type: 'object',
       properties: {
@@ -2691,7 +2691,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_press',
-    description: '长按（按住不放）：target=mouse 长按鼠标按钮，target=key 长按按键（游戏移动/连续输入/长按菜单）。holdMs 默认 500，范围 10~10000。L2 输入，会话级授权',
+    description: '长按（按住不放）：target=mouse 长按鼠标按钮，target=key 长按按键（游戏移动/连续输入/长按菜单）。holdMs 默认 500，范围 10~10000。⚠️ 长按期间不会自动松手到别的窗口，按住时目标窗口跑掉会卡住键 —— 出问题用 saperm_stop 急停。L2 输入，会话级授权。',
     parameters: {
       type: 'object',
       properties: {
@@ -2721,7 +2721,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_scroll',
-    description: '滚轮滚动（L2 普通输入，会话级授权；正=上，负=下）。滚轮只作用于光标下方窗口，因此会自动先把光标移到前台窗口中心（或传入的 x,y），保证滚的是目标页面',
+    description: '滚轮滚动（L2 普通输入，会话级授权；正=上，负=下）。⚠️ 滚轮只作用于**光标下方**的窗口，所以工具会自动把光标移到前台窗口中心（或你传的 x,y）—— 这个移动会打断用户正在做的事，传坐标前先看 saperm_preflight 的 userActive。⚠️ 想滚某个局部列表（比如面板里的下拉）必须传该列表内部的 x,y。',
     parameters: {
       type: 'object',
       properties: {
@@ -2758,7 +2758,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_type',
-    description: '向当前焦点输入文本（L2 普通输入，会话级授权；Unicode 注入）',
+    description: '向**当前焦点窗口**输入文本（L2 普通输入，会话级授权；Unicode 注入，中文/emoji 都能打）。⚠️ 它不会自己找输入框：先 saperm_activate/saperm_click 把光标放进目标输入框，否则文字会打进上一个有焦点的窗口。长文本（>500 字）建议分批，每批之间 sleep 一下给目标应用跟上的时间。',
     parameters: {
       type: 'object',
       properties: { text: { type: 'string', description: '要输入的文本' } },
@@ -2772,7 +2772,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_drag',
-    description: '从 (x1,y1) 拖拽到 (x2,y2)（L3 高危：本会话首次需授权，之后免审）。driver:true 时按住/移动/释放都走虚拟 HID 设备（真实硬件层），失败自动回退 SendInput。',
+    description: '从 (x1,y1) 拖拽到 (x2,y2)（L3 高危：本会话首次需授权，之后免审）。⚠️ 坐标是屏幕物理坐标，不是截图坐标（换算 k=srcW/图宽）。⚠️ 拖拽前先确认起点真的落在目标控件上 —— 用 saperm_preflight 查 points 归属，否则会把别的窗口拖走。driver:true 时按住/移动/释放走虚拟 HID，失败回退 SendInput。',
     parameters: {
       type: 'object',
       properties: {
@@ -2824,7 +2824,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_doubleclick',
-    description: '双击屏幕坐标（L3 高危：本会话首次需授权，之后免审）',
+    description: '双击屏幕坐标（L3 高危：本会话首次需授权，之后免审）。⚠️ 坐标是屏幕物理坐标不是截图坐标（换算 k=srcW/图宽）。⚠️ 双击间隔是固定的，某些应用认不出来时可以改用两次 saperm_click 之间加 sleep。⚠️ 双击会触发默认动作（打开文件/进入编辑），用前确认位置。',
     parameters: point(),
     execute: async (args) => {
       await helperCall('doubleclick', { x: args.x, y: args.y })
@@ -2835,7 +2835,7 @@ export function apply(ctx) {
   // ===== 状态机/录入自动化原语（hotkey / clipboard / focus / windows / recognize） =====
   register({
     name: 'saperm_hotkey',
-    description: '发送组合键（L2 普通输入，会话级授权）。如 keys=["CTRL","C"]、["F5"]、["CTRL","SHIFT","S"]。driver:true 时走虚拟 HID 设备（真实硬件层，能过 SendInput 被过滤的应用；需要先 saperm_hid init），失败自动回退 SendInput。scancode:true 时用扫描码而不是虚拟键码（部分应用只认扫描码）。',
+    description: '发送组合键（L2 普通输入，会话级授权）。如 keys=["CTRL","C"]、["F5"]。⚠️ 修饰键必须排在前面，主键放最后。⚠️ 组合键发给**当前前台窗口**，先激活目标。⚠️ CTRL+W / ALT+F4 这类会直接关窗口，用前想清楚。driver:true 走虚拟 HID（能过 SendInput 被过滤的应用，需先 saperm_hid init），失败回退。scancode:true 用扫描码（部分应用只认扫描码）。',
     parameters: {
       type: 'object',
       properties: {
@@ -3824,7 +3824,7 @@ export function apply(ctx) {
   // 串起 view + look(understand) + overlay_set，调用方不必手动拼三步。
   register({
     name: 'saperm_look',
-    description: '看一次（**统一入口**，替代分散的 glance/recognize/vlm/see）：mode=peek（只截一帧，<0.3s）/ read（本地 OCR+元素，约 2s、免费）/ understand（VLM 理解画面，约 10s、吃显存）/ auto（默认，按成本梯度自己选）。auto 规则：问到"描述/判断/布局/在干什么"这类语义才升 understand；明确问文字就只 read；什么都没说先 read，读不出东西才升。turbo 或关掉本地模型时永不升 understand。返回里带 tier/why/ms 说明它选了哪档、为什么。**只有这三个场景用别的工具**：要按 hwnd 抓后台窗口 → saperm_window；要裁剪/放大某块 → saperm_view；要零副作用纯识图（不推浮窗不改状态）→ saperm_vision。L0 观察',
+    description: '看一次（**统一入口**，替代分散的 glance/recognize/vlm/see）：mode=peek（只截一帧，≈340ms，比 read 慢因为它要存图）/ read（本地 OCR+元素，≈250-310ms、免费、最快）/ understand（VLM 理解画面，约 10s、吃显存）/ auto（默认，按成本梯度自己选）。auto 规则：问到"描述/判断/布局/在干什么"这类语义才升 understand；明确问文字就只 read；什么都没说先 read，读不出东西才升。turbo 或关掉本地模型时永不升 understand。返回里带 tier/why/ms 说明它选了哪档、为什么。**只有这三个场景用别的工具**：要按 hwnd 抓后台窗口 → saperm_window；要裁剪/放大某块 → saperm_view；要零副作用纯识图（不推浮窗不改状态）→ saperm_vision。L0 观察',
     parameters: {
       type: 'object',
       properties: {
@@ -4335,7 +4335,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_invoke',
-    description: '按文本触发控件的 UIA action（Invoke / Toggle / SelectionItem / Expand），**不用坐标、不移动鼠标**。当坐标被别的窗口挡住、或 s aper m_act 报 not-activated 时用它——这是唯一不依赖屏幕几何的点击方式。L2 输入',
+    description: '按文本触发控件的 UIA action（Invoke / Toggle / SelectionItem / Expand），**不用坐标、不移动鼠标**，连被遮挡的后台窗口也能点。⚠️ 前提是目标控件把名字暴露给了 UIA —— Electron/WinUI 里有一部分不暴露，那时会返回 not-activated，改用 saperm_act（OCR 兜底）。⚠️ 只对**当前进程里有 UIA 树的窗口**有效，纯游戏/自绘界面用不了。',
     parameters: {
       type: 'object',
       properties: {
@@ -4496,7 +4496,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_act',
-    description: '目标级动作：**按可见文本操作，不传坐标**。界面变了也不用改代码——工具自己走策略链（UIA 按名字调 → OCR 定位后真实点击），失败换下一条，并记住哪条在这个窗口里对「这个名字」有效（只记策略，不记坐标，坐标一定会失效）。成功后自己验证：给了 expect 就用业务真值判（强证据），没给就看目标区域前后是否变化（返回里标 weak，不算成功）。适合"点提交/勾选/点某个链接"这类意图明确的动作。',
+    description: '目标级动作：**按可见文本操作，不传坐标** —— 这是首选方式，比算坐标稳得多。界面变了不用改代码：它自己走策略链（UIA 按名字调 → OCR 定位后真实点击），失败换下一条，并记住哪条对这个窗口名有效（只记策略不记坐标）。⚠️ 给 expect 才算强证据（{textAppears:"已提交"} / {textGone:"提交"}），不给 expect 只看区域变化会返回 weak，那种情况不要当成成功上报。⚠️ target 要写**屏幕上真实出现的文字**，猜一个不存在的名字会返回 not-activated。',
     parameters: {
       type: 'object',
       properties: {
@@ -4594,6 +4594,38 @@ export function apply(ctx) {
             return 'NPU 已熔断：上一次尝试时 Intel NPU 驱动报 ZE_RESULT_ERROR_INVALID_ARGUMENT 直接终止了进程（Windows 事件日志 Critical Error）。' +
               '当前自动回退到 GPU/CPU。清掉 marker 可重试一次：删除 ' + (env.npuMarker || '%TEMP%\\sahelper-npu\\probing.marker')
           })(),
+        },
+        // ── 操作铁律：这些是 2026-11-28~30 实打实踩出来的坑，写在这里而不是文档里，
+        //    因为 AI 不会主动读文档，但一定会先调 health。
+        guidance: {
+          coordinates:
+            '截图坐标 ≠ 屏幕坐标。saperm_window({action:"shot"}) 返回 srcW/srcH（物理像素），' +
+            'saperm_view 返回 rect（屏幕坐标）。换算 k=srcW/图宽，屏幕x=图x*k。' +
+            '算错的表现是"工具报 success 但点偏了"。优先用 saperm_act（按可见文本点），不要自己传坐标。',
+          tiers:
+            'peek≈340ms（比 read 还慢，因为要存图到磁盘）/ read≈250-310ms（最快，只读内容不存图）/' +
+            'understand 首轮≈197s、热态≈14s。想知道"画面里有什么"用 read；要"这张图"才用 peek。',
+          coldStart:
+            'helper 空闲会自动退出。首次调用要 +0.9s 起进程，首轮 OCR 还要 +5~6s 加载模型，' +
+            '之后稳定在 145-180ms。别把冷启动当成性能退化。',
+          npu:
+            '选 npu 会自动回退到 GPU 并写熔断 marker（%TEMP%\\sahelper-npu\\probing.marker）。' +
+            '不要删 marker 硬试：本机 Intel 驱动在 Level Zero 初始化就 ZE_RESULT_ERROR_INVALID_ARGUMENT，' +
+            '会让整个 helper 进程被 OS 终止（try/catch 挡不住）。',
+          foreground:
+            'saperm_preflight 的 concurrency.userActive / idleMs 是交叉信息不是门。' +
+            'userActive=true 说明用户正在操作，这时候点击可能打到他正在用的窗口上。',
+          cleanup:
+            '凡是 action:"start" 的（watch / infer / interpret / frames / narrate / observe_task），' +
+            '用完必须对应 stop。不 stop 会 hold 住 helper 不让它退出，并持续占 GPU。',
+          config:
+            '改 control（面板开关）要重启 status-server 才生效；改工具注册要重启 DSH；' +
+            '只改 client.js 刷新页面即可。',
+          exam:
+            'exam_* 默认不加载（SA_EXAM=1 才挂）。查不到这 13 个工具是正常的，不是你写错了。',
+          preflight:
+            'saperm_preflight 返回的每条 readings 都可能单独误判（WinUI 的 WindowFromPoint 会穿透到桌面，' +
+            '但矩形判据是准的）。要交叉看，别只凭一条下结论。',
         },
         helper: { online: !!helperSingleton.online, pid: helperSingleton.pid || null, sessionId: (h && typeof h.sessionId === 'number') ? h.sessionId : null },
         paused: !!state.paused,
