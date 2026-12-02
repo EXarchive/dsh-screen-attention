@@ -4559,7 +4559,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_health',
-    description: '投产自检：helper 在线/模型文件/角色注册表/当前观察模式/急停状态/运行方案（local | vision | hybrid）。L0 观察',
+    description: '投产自检（**AI 第一步就该调它**）：⚠️ 返回值第一个字段 READ_ME_FIRST + 第二个字段 guidance 是本插件的操作铁律（坐标换算 / 档位选择 / 冷启动 / NPU 熔断 / 前台保护 / 清理 / 配置生效 / exam 默认关 / preflight 判读），**调任何操作类工具之前先看完这 9 条，能省掉大半试错**。其余字段：helper 在线 / 模型文件 / 角色注册表 / 当前观察模式 / 急停状态 / 运行方案（local | vision | hybrid）。L0 观察',
     parameters: empty,
     execute: async () => {
       let h = null
@@ -4567,7 +4567,20 @@ export function apply(ctx) {
       // 以 helper 为准校正浮窗状态（用户可能双击关掉了窗，JS 这边布尔值会漂）
       try { const ov = await helperCall('overlay_status'); if (ov && typeof ov.open === 'boolean') state.overlayOpen = ov.open } catch {}
       const prof = await getProfile(false).catch(() => null)
-      return { ollama: ollamaRuntimeInfo(),
+      // ⚠️ READ_ME_FIRST 放最前面：AI 读 JSON 时最先撞到这里，
+      // 比藏在第 5 个字段里的 guidance 更难被跳过。
+      const readMeFirst =
+        '⚠️ 本插件有 9 条操作铁律（完整版在后面的 guidance 字段，这里先给摘要，够你用）：' +
+        '① 坐标换算 k=srcW/图宽，算错会"报success但点偏"；' +
+        '② peek 340ms 比 read 250-310ms 还慢（要存图），想知道画面有什么用 read；' +
+        '③ 首轮 OCR +6s 是模型加载，不是性能退化；' +
+        '④ npu 会自动回退并熔断，别删 marker 硬试，会崩进程；' +
+        '⑤ preflight 的 userActive 是信息不是门；' +
+        '⑥ 凡是 action:start 的用完必须 stop，否则占 GPU；' +
+        '⑦ 改 control 要重启 status-server；' +
+        '⑧ exam_* 默认不加载；' +
+        '⑨ preflight 每条读数都可能单独误判。'
+      return { READ_ME_FIRST: readMeFirst, ollama: ollamaRuntimeInfo(),
         // 收件箱未读数：插件在你不在场时攒下的消息（视觉变化/观察完成/答题失败…）
         // 一条 health 就能看出"有没有事等我处理"，不必额外轮询
         inboxUnread: (() => { try { return inboxStore ? inboxStore.unread() : 0 } catch { return 0 } })(), 
@@ -4681,6 +4694,8 @@ export function apply(ctx) {
   })
 
   console.log(`[sa-perm] 权限门已加载（helper=${HELPER_EXE}）。L2=${JSON.stringify(L2_TOOLS)} L3=${JSON.stringify(L3_TOOLS)}`)
+// 提示 AI：工具自带的 9 条操作铁律在 saperm_health().guidance，别跳过
+console.log('[sa-perm] 操作铁律见 saperm_health().READ_ME_FIRST / .guidance（坐标换算·档位·冷启动·NPU熔断·前台保护·清理·配置·exam·preflight）')
 
   // 虚拟 HID 键鼠自举：面板开了 input.driver 才做（默认关 —— 装驱动要管理员、会改设备管理器，
   // 不能默认动用户的机器）。延迟 2.5s + 不阻塞启动；失败只记日志并保持 SendInput 回退。
