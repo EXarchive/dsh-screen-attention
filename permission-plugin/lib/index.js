@@ -4584,7 +4584,8 @@ export function apply(ctx) {
         '⑦ 改 control 要重启 status-server；' +
         '⑧ exam_* 默认不加载；' +
         '⑨ preflight 每条读数都可能单独误判；' +
-        '⑩ 本插件产物统一在 permission-plugin/runtime/（已被 gitignore），别往别处写。'
+        '⑩ 本插件产物统一在 permission-plugin/runtime/（已被 gitignore），别往别处写；' +
+        '⑪ 拖拽式验证码（滑块/拼图）的六个要点见 guidance.slider。'
       return { READ_ME_FIRST: readMeFirst, ollama: ollamaRuntimeInfo(),
         // 收件箱未读数：插件在你不在场时攒下的消息（视觉变化/观察完成/答题失败…）
         // 一条 health 就能看出"有没有事等我处理"，不必额外轮询
@@ -4648,6 +4649,19 @@ export function apply(ctx) {
             '本插件产生的一切额外文件都在 permission-plugin/runtime/ 下 —— shots（截图）/ logs（日志）/' +
             'state（状态）/ cache（可重建缓存）。不要往仓库根的 out/ 或别处写。' +
             'runtime/ 整个被 gitignore，删掉不影响功能（cache 会自动重建）。要改位置设 SA_RUNTIME_DIR。',
+          slider:
+            '拖拽式验证码（滑块/拼图）的通用要点，2026-12 实测有效：' +
+            '① 素材必须用原始图，不要用元素截图 —— 截图里带边框/遮罩/高亮，会让模板匹配峰值从 0.7 掉到 0.1 级；' +
+            '优先从元素的 background-image 或 img 的 src 里取原图 URL。' +
+            '② 可靠性看「峰值差」不看 r 绝对值 —— peakGap = top1 分数 - top2 分数；' +
+            'r 高但 peakGap 小（<0.15）说明匹配模棱两可，硬拖必失败，该刷新换图而不是赌一次机会。' +
+            '③ 拼图块在小图里有偏移 —— 算出缺口横坐标后要减去块在小图内的 left，' +
+            '不能直接把缺口坐标当拖拽距离。' +
+            '④ 拖动要真实鼠标序列 —— 某些实现的 CDP Input.dispatchMouseEvent 不生效（块纹丝不动、left 恒为 0），' +
+            '改用逐帧 move + 小步位移。' +
+            '⑤ 判定只看状态变化，不看 style.left —— 失败会回弹归零，读到「已拖到位」是假的；' +
+            '以弹层消失 / 令牌变化这类业务真值为准。' +
+            '⑥ 实际拖动距离通常比算出的缺口少几个像素，正向移动时补 1-8px。',
         },
         helper: { online: !!helperSingleton.online, pid: helperSingleton.pid || null, sessionId: (h && typeof h.sessionId === 'number') ? h.sessionId : null },
         paused: !!state.paused,
