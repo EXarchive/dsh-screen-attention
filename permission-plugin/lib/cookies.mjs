@@ -284,7 +284,11 @@ export function toCdpCookies(cookies) {
 const JAR_MAGIC = 'sa-cookie-jar/1'
 
 export function jarDir(packageRoot) {
-  return join(packageRoot, '..', 'out', 'cookie-jars')
+  // 登录态 jar 统一放在插件自己的 runtime/state/cookies 下（跟其它产物一起，整体 gitignore）。
+  // 之前是 out/cookie-jars —— out/ 是测试产物大杂烩，且已经被清过一轮。
+  // 支持 SA_RUNTIME_DIR 覆盖，与截图/日志保持一致。
+  const rt = process.env.SA_RUNTIME_DIR || join(packageRoot, 'runtime')
+  return join(rt, 'state', 'cookies')
 }
 
 function jarPath(dir, name) {

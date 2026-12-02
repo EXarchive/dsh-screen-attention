@@ -4585,7 +4585,8 @@ export function apply(ctx) {
         '⑧ exam_* 默认不加载；' +
         '⑨ preflight 每条读数都可能单独误判；' +
         '⑩ 本插件产物统一在 permission-plugin/runtime/（已被 gitignore），别往别处写；' +
-        '⑪ 拖拽式验证码（滑块/拼图）的六个要点见 guidance.slider。'
+        '⑪ 拖拽式验证码（滑块/拼图）的六个要点见 guidance.slider；' +
+        '⑫ 要登录态先查插件内 jar（saperm_cookies jars/restore），别急着手动登，详见 guidance.login。'
       return { READ_ME_FIRST: readMeFirst, ollama: ollamaRuntimeInfo(),
         // 收件箱未读数：插件在你不在场时攒下的消息（视觉变化/观察完成/答题失败…）
         // 一条 health 就能看出"有没有事等我处理"，不必额外轮询
@@ -4649,6 +4650,17 @@ export function apply(ctx) {
             '本插件产生的一切额外文件都在 permission-plugin/runtime/ 下 —— shots（截图）/ logs（日志）/' +
             'state（状态）/ cache（可重建缓存）。不要往仓库根的 out/ 或别处写。' +
             'runtime/ 整个被 gitignore，删掉不影响功能（cache 会自动重建）。要改位置设 SA_RUNTIME_DIR。',
+          login:
+            '需要登录态时的顺序，别一上来就开浏览器手动登：' +
+            '① **先查插件内已存的 jar** —— saperm_cookies({action:"jars"}) 列出本插件存过的登录态；' +
+            '有就往 ②；没有才走 ③。' +
+            '② **直接 restore** —— saperm_cookies({action:"restore", name:"<jar名>"}) 把 cookie 灌回后台浏览器，' +
+            '然后开页面验证是否已登录（看业务真值，不要只看 URL 没跳转）。restore 失效才走 ③。' +
+            '③ **手动登一次并存 jar** —— 用隔离 profile 登录后 saperm_cookies({action:"save", name:"<名字>"})，' +
+            'jar 是 DPAPI 加密的，换 profile/清缓存后能 restore 回来。' +
+            '④ 能用官方 API 或令牌就别碰浏览器。' +
+            'jar 存放位置：permission-plugin/runtime/state/cookies（随 runtime/ 一起 gitignore，' +
+            '不存明文——jar 里是活会话凭证，明文落盘等于给同机任何进程开后门）。',
           slider:
             '拖拽式验证码（滑块/拼图）的通用要点，2026-12 实测有效：' +
             '① 素材必须用原始图，不要用元素截图 —— 截图里带边框/遮罩/高亮，会让模板匹配峰值从 0.7 掉到 0.1 级；' +
