@@ -63,7 +63,11 @@ export function isProducerSourceError(err) {
 }
 
 // AI 视角截图交付目录（工作区文件 + 路径返回，图片不进对话，按需用视觉工具查看）
-const VIEW_DIR = join(PACKAGE_ROOT, '..', 'out', 'sa-view')
+// 截图产物统一落在插件自己的 runtime/shots（不再散到仓库根的 out/）。
+// 为什么：out/ 曾是测试产物大杂烩，977MB 里 web-iso 就占 991MB；
+// runtime/ 是「使用插件产生的额外文件」的唯一去处，可以整体 gitignore + 一键清理。
+const RUNTIME_DIR = process.env.SA_RUNTIME_DIR || join(PACKAGE_ROOT, 'runtime')
+const VIEW_DIR = join(RUNTIME_DIR, 'shots')
 const LOGS_DIR = join(PACKAGE_ROOT, '..', 'out', 'logs')
 // 状态面板的数据目录（面板服务 lib/status-server.mjs 读它）
 const STATUS_DIR = join(PACKAGE_ROOT, '..', 'out', 'status')
@@ -4579,7 +4583,8 @@ export function apply(ctx) {
         '⑥ 凡是 action:start 的用完必须 stop，否则占 GPU；' +
         '⑦ 改 control 要重启 status-server；' +
         '⑧ exam_* 默认不加载；' +
-        '⑨ preflight 每条读数都可能单独误判。'
+        '⑨ preflight 每条读数都可能单独误判；' +
+        '⑩ 本插件产物统一在 permission-plugin/runtime/（已被 gitignore），别往别处写。'
       return { READ_ME_FIRST: readMeFirst, ollama: ollamaRuntimeInfo(),
         // 收件箱未读数：插件在你不在场时攒下的消息（视觉变化/观察完成/答题失败…）
         // 一条 health 就能看出"有没有事等我处理"，不必额外轮询
@@ -4639,6 +4644,10 @@ export function apply(ctx) {
           preflight:
             'saperm_preflight 返回的每条 readings 都可能单独误判（WinUI 的 WindowFromPoint 会穿透到桌面，' +
             '但矩形判据是准的）。要交叉看，别只凭一条下结论。',
+          artifacts:
+            '本插件产生的一切额外文件都在 permission-plugin/runtime/ 下 —— shots（截图）/ logs（日志）/' +
+            'state（状态）/ cache（可重建缓存）。不要往仓库根的 out/ 或别处写。' +
+            'runtime/ 整个被 gitignore，删掉不影响功能（cache 会自动重建）。要改位置设 SA_RUNTIME_DIR。',
         },
         helper: { online: !!helperSingleton.online, pid: helperSingleton.pid || null, sessionId: (h && typeof h.sessionId === 'number') ? h.sessionId : null },
         paused: !!state.paused,

@@ -74,3 +74,13 @@ out/preview-*.jpg
 
 # 插件测试期间的运行时状态（control.json / events.jsonl / state.json）
 permission-plugin/out/
+
+# ── 做题相关：插件保留兼容，但不进仓库 ─────────────────────────
+# exam_* 13 个工具 / 6108 行代码留在本机磁盘，SA_EXAM=1 可启用。
+# 仓库里不含这部分，README 与 guidance 也不提。
+permission-plugin/lib/exam/
+
+# ── 使用插件产生的额外文件：统一在 permission-plugin/runtime/ ──
+# shots（截图）/ logs（日志）/ state（状态）/ cache（可重建缓存）
+permission-plugin/runtime/*
+!permission-plugin/runtime/.gitkeep
