@@ -12,6 +12,7 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { userInfo } from 'node:os'
 
 const CANDIDATES = [
   process.env.SA_BROWSER_EXE,
@@ -29,6 +30,12 @@ export function findBrowserExe() {
 // 跨模块实例共享：热加载会造新实例，但子进程和它的管道 reader 属于旧实例。
 const S = globalThis.__saPermBrowser || (globalThis.__saPermBrowser = {
   child: null, toChild: null, fromChild: null, seq: 0, pending: new Map(), buf: '',
+  // SYSTEM 环境下走 "降权启动 + CDP over port"，这时没有 stdio pipe，改用 WebSocket
+  ws: null,
+  wsUrl: null,
+  cdpPort: 0,
+  // 由 index.js 注入：以登录用户身份启动进程（helper 的 launch_as_user）
+  userLauncher: null,
   bootMs: 0, product: '', ua: '', isoDir: '', exe: '', lastError: '', booting: null,
   tabs: new Map(), tabSeq: 0,
 })
@@ -65,6 +72,100 @@ function failAllPending(reason) {
   S.pending.clear()
 }
 
+// CDP 消息投递：pipe 和 ws 两条路都走这里，pending 表只有一份
+function deliverRaw(raw) {
+  var msg
+  try { msg = JSON.parse(raw) } catch { return }
+  if (msg.id && S.pending.has(msg.id)) {
+    var p = S.pending.get(msg.id)
+    S.pending.delete(msg.id)
+    clearTimeout(p.timer)
+    p.res(msg)
+  }
+}
+
+// 注入「以用户身份启动」的能力。index.js 在启动时调用，传入 helper 的 launch_as_user。
+export function setUserLauncher(fn) { S.userLauncher = fn }
+
+/**
+ * 兜底 launcher：没人注入时自己起一个短命 helper 进程调 launch_as_user。
+ *
+ * 为什么需要：browser.mjs 会被直接 import（测试、其它插件），
+ * 那些场景拿不到 index.js 注入的 userLauncher。没有兜底的话，
+ * SYSTEM 环境下会直接报「没注入 userLauncher」然后什么都干不了。
+ */
+async function defaultUserLauncher({ exe, args, cwd }) {
+  const helperExe = process.env.SA_HELPER_EXE || findHelperExe()
+  if (!helperExe) throw new Error('找不到 SaHelper.exe，无法降权启动浏览器。设 SA_HELPER_EXE 指定路径。')
+
+  const child = spawn(helperExe, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+  return await new Promise((resolve, reject) => {
+    let buf = ''
+    let done = false
+    const finish = (err, val) => {
+      if (done) return
+      done = true
+      try { child.stdin.end() } catch {}
+      try { setTimeout(() => { try { child.kill() } catch {} }, 300) } catch {}
+      if (err) reject(err)
+      else resolve(val)
+    }
+    const timer = setTimeout(() => finish(new Error('降权启动超时（helper 30s 无响应）')), 30000)
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => {
+      buf += chunk
+      let i
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim()
+        buf = buf.slice(i + 1)
+        if (!line) continue
+        let msg
+        try { msg = JSON.parse(line) } catch { continue }
+        // ⚠️ helper 的响应是**信封结构**：{ id, ok, data } 或 { id, ok, error }
+        // 真正的结果在 data 里。直接拿 msg 当结果会丢掉 pid 等字段，
+        // 而且 msg.ok 恒为 true（信封层的"消息收到了"），会把失败当成功。
+        if (msg && typeof msg.id !== 'undefined') {
+          clearTimeout(timer)
+          if (msg.ok === true && msg.data) { finish(null, msg.data); return }
+          if (msg.ok === false) { finish(null, { ok: false, error: msg.error || 'helper 返回失败' }); return }
+          finish(null, msg); return
+        }
+      }
+    })
+    child.on('error', (e) => { clearTimeout(timer); finish(e) })
+    child.on('exit', () => { if (!done) { clearTimeout(timer); finish(new Error('helper 进程退出，没拿到结果')) } else { try { child.kill() } catch {} } })
+    try {
+      const payload = JSON.stringify({ id: 1, cmd: 'launch_as_user', exe, args: args || [], cwd: cwd || null })
+      child.stdin.write(payload + '\n')
+    } catch (e) { clearTimeout(timer); finish(e) }
+  })
+}
+
+function findHelperExe() {
+  // 与 index.js 的 HELPER_EXE 推导保持一致：优先 net10 目录，回落 net9
+  const here = new URL('.', import.meta.url).pathname.replace(/^\//, '').replace(/\//g, '\\')
+  const root = join(here, '..', '..')
+  const candidates = [
+    join(root, 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe'),
+    join(root, 'helper', 'bin', 'Release', 'net9.0-windows10.0.19041.0', 'SaHelper.exe'),
+  ]
+  for (const p of candidates) { try { if (existsSync(p)) return p } catch {} }
+  return null
+}
+
+// 当前是不是 SYSTEM？Chromium 拒绝在 SYSTEM 下启动（实测 Edge exit=1002、stderr 空、端口不开）。
+export function isSystemUser() {
+  // 别用 process.env.USERNAME —— 那是环境变量，SYSTEM 进程里它经常还留着启动者的名字
+  // （实测：env.USERNAME=Administrator 而 os.userInfo().username=SYSTEM）。
+  // os.userInfo() 走真实 token，才可信。
+  try {
+    const u = String(userInfo().username || '').toUpperCase()
+    if (u === 'SYSTEM') return true
+    if (u.endsWith('\\SYSTEM')) return true
+  } catch {}
+  return false
+}
+
 function attachReader(fromChild) {
   S.fromChild = fromChild
   fromChild.setEncoding('utf8')
@@ -74,14 +175,7 @@ function attachReader(fromChild) {
     while ((nul = S.buf.indexOf('\u0000')) >= 0) {
       const raw = S.buf.slice(0, nul)
       S.buf = S.buf.slice(nul + 1)
-      let msg
-      try { msg = JSON.parse(raw) } catch { continue }
-      if (msg.id && S.pending.has(msg.id)) {
-        const { res, timer } = S.pending.get(msg.id)
-        S.pending.delete(msg.id)
-        clearTimeout(timer)
-        res(msg)
-      }
+      deliverRaw(raw)
     }
   })
   fromChild.on('error', () => {})
@@ -89,15 +183,22 @@ function attachReader(fromChild) {
 
 function send(method, params = {}, sessionId, timeoutMs = 20000) {
   return new Promise((resolve, reject) => {
-    // pipe 挂在 fd 3/4 上，不叫 stdin/stdout —— 用 child.stdin 会永远是 null
-    if (!S.child || !S.toChild || S.child.killed) return reject(new Error('浏览器未启动'))
+    // 两条传输路径：ws（降权模式）或 pipe（普通模式）
+    const useWs = !!(S.ws && S.ws.readyState === 1)
+    if (useWs) {
+      // ok
+    } else if (!S.child || !S.toChild || S.child.killed) {
+      return reject(new Error('浏览器未启动'))
+    }
     const id = ++S.seq
     const timer = setTimeout(() => {
       if (S.pending.has(id)) { S.pending.delete(id); reject(new Error('CDP 超时: ' + method)) }
     }, timeoutMs)
     S.pending.set(id, { res: resolve, timer })
     try {
-      S.toChild.write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + '\u0000')
+      const payload = JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })
+      if (useWs) S.ws.send(payload)
+      else S.toChild.write(payload + '\u0000')
     } catch (e) {
       clearTimeout(timer); S.pending.delete(id); reject(e)
     }
@@ -110,13 +211,143 @@ function send(method, params = {}, sessionId, timeoutMs = 20000) {
  * 实测结果两边全失败且拖到 21.9s。用单个在飞 promise 收口。
  */
 export async function ensureBrowser(opts = {}) {
-  if (S.child && !S.child.killed && S.fromChild) {
-    return { ok: true, product: S.product, ua: S.ua, bootMs: S.bootMs, reused: true, isoDir: S.isoDir }
+  // 两条路径的"活着"判据不同：pipe 模式看 child，ws 模式看 ws.readyState
+  const alive = (S.child && !S.child.killed && S.fromChild) || (S.ws && S.ws.readyState === 1)
+  if (alive) {
+    return {
+      ok: true, product: S.product, ua: S.ua, bootMs: S.bootMs, reused: true, isoDir: S.isoDir,
+      mode: S.ws ? 'user-token' : 'pipe', cdpPort: S.cdpPort || 0,
+    }
   }
   if (S.booting) return S.booting
   S.booting = doBoot(opts).finally(() => { S.booting = null })
   return S.booting
 }
+
+/**
+ * SYSTEM 环境下的启动路径：用登录用户的令牌降权拉起浏览器，CDP 走 port。
+ *
+ * 为什么不能用 pipe：CreateProcessAsUser 没法给子进程挂自定义 stdio，
+ * 而 --remote-debugging-pipe 必须靠 fd 3/4 通信。所以降权模式只能用 --remote-debugging-port。
+ *
+ * 为什么要降权：Chromium 系浏览器拒绝在 SYSTEM 下启动（实测 Edge exit=1002、stderr 全空、
+ * 端口不开），因为这个会话没有交互桌面、没有用户 profile、GPU 也不可用。
+ */
+async function bootAsUser(iso, bin, extraArgs) {
+  const t0 = Date.now()
+  failAllPending('浏览器重启中，先前请求已失效')
+
+  // 选一个空闲端口。从 9300 起试，避开常用的 9222。
+  let port = 0
+  for (let p = 9300; p < 9400; p++) {
+    if (!(await portInUse(p))) { port = p; break }
+  }
+  if (!port) return { ok: false, error: '找不到空闲端口给 CDP' }
+
+  const args = [
+    '--headless=new',
+    '--disable-gpu',
+    '--hide-scrollbars',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-features=Translate,MediaRouter',
+    '--mute-audio',
+    ...extraArgs,
+    '--user-data-dir=' + iso,
+    '--remote-debugging-port=' + port,
+    '--remote-allow-origins=*',
+    'about:blank',
+  ]
+
+  let launched
+  try {
+    const launcher = S.userLauncher || defaultUserLauncher
+    // ⚠️ cwd 必须是**已存在的目录**，否则 CreateProcessAsUser 报 err=267 (ERROR_DIRECTORY)。
+    // iso profile 目录此时可能还没被浏览器创建（它由 --user-data-dir 参数指定，浏览器自己去建），
+    // 所以这里显式确保它存在。
+    try { mkdirSync(iso, { recursive: true }) } catch {}
+    launched = await launcher({ exe: bin, args, cwd: iso })
+  } catch (e) {
+    return { ok: false, error: '降权启动失败: ' + String((e && e.message) || e) }
+  }
+  if (!launched || launched.ok !== true) {
+    return { ok: false, error: '降权启动失败: ' + ((launched && launched.error) || 'unknown') }
+  }
+  S.childPid = launched.pid || 0
+  S.cdpPort = port
+
+  // 等端口就绪（浏览器从起到监听要 1-3 秒）
+  let wsUrl = null
+  for (let i = 0; i < 60; i++) {
+    if (Date.now() - t0 > 25000) break
+    try {
+      const ver = await fetchJson('http://127.0.0.1:' + port + '/json/version', 1500)
+      if (ver && ver.webSocketDebuggerUrl) { wsUrl = ver.webSocketDebuggerUrl; break }
+    } catch {}
+    await sleep(250)
+  }
+  if (!wsUrl) {
+    return { ok: false, error: '降权启动后 CDP 端口 ' + port + ' 一直没就绪（浏览器可能立刻退出了）' }
+  }
+
+  // 连 WS
+  try {
+    const ws = new WebSocket(wsUrl)
+    S.ws = ws
+    S.wsUrl = wsUrl
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('WS 连接超时')), 8000)
+      ws.addEventListener('open', () => { clearTimeout(timer); resolve() }, { once: true })
+      ws.addEventListener('error', (e) => { clearTimeout(timer); reject(new Error('WS 连接失败')) }, { once: true })
+    })
+    ws.addEventListener('message', (ev) => deliverRaw(typeof ev.data === 'string' ? ev.data : ''))
+    ws.addEventListener('close', () => {
+      S.ws = null
+      failAllPending('浏览器已退出')
+    })
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) }
+  }
+
+  // 握手
+  for (let i = 0; i < 20; i++) {
+    try {
+      const r = await send('Browser.getVersion', {}, undefined, 4000)
+      if (r && r.result) {
+        S.product = r.result.product || ''
+        S.ua = (r.result.userAgent || '').replace('/Headless', '')
+        S.bootMs = Date.now() - t0
+        S.fromChild = true // 标记"已就绪"，ensureBrowser 用它判断复用
+        S.wasWsMode = true
+        return {
+          ok: true, product: S.product, ua: S.ua, bootMs: S.bootMs, reused: false,
+          isoDir: iso, mode: 'user-token', cdpPort: port, pid: S.childPid,
+        }
+      }
+    } catch {}
+    await sleep(250)
+  }
+  return { ok: false, error: '降权模式握手失败' }
+}
+
+async function portInUse(p) {
+  try {
+    const r = await fetchJson('http://127.0.0.1:' + p + '/json/version', 400)
+    return !!(r && r.webSocketDebuggerUrl)
+  } catch { return false }
+}
+
+async function fetchJson(url, timeoutMs) {
+  const ctl = new AbortController()
+  const t = setTimeout(() => ctl.abort(), timeoutMs)
+  try {
+    const r = await fetch(url, { signal: ctl.signal })
+    if (!r.ok) return null
+    return await r.json()
+  } finally { clearTimeout(t) }
+}
+
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)) }
 
 async function doBoot({ isoDir, exe, bootRetried = false } = {}) {
   const bin = exe || findBrowserExe()
@@ -129,13 +360,24 @@ async function doBoot({ isoDir, exe, bootRetried = false } = {}) {
   S.buf = ''
   failAllPending('浏览器重启中，先前请求已失效')
 
+  // 可选代理（内置 mihomo 7891）：境外站点直连会 ERR_HTTP2_PROTOCOL_ERROR / 超时
+  // 逃生口：某些站经代理会 ERR_HTTP2_PROTOCOL_ERROR，可用 SA_WEB_ARGS="--disable-http2" 绕
+  // 注意：必须定义在 SYSTEM 分支之前 —— 两条启动路径都要用它
+  const extraArgs = []
+  if (process.env.SA_WEB_PROXY) extraArgs.push('--proxy-server=' + process.env.SA_WEB_PROXY)
+  if (process.env.SA_WEB_ARGS) extraArgs.push(...String(process.env.SA_WEB_ARGS).split(/\s+/).filter(Boolean))
+
+  // ── SYSTEM 分支 ──
+  // Chromium 拒绝在 SYSTEM 会话启动。这条路径用 helper 的 launch_as_user
+  // 取登录用户的令牌降权拉起，CDP 改走 port（CreateProcessAsUser 挂不了自定义 stdio）。
+  if (isSystemUser()) {
+    // 有注入就用注入的（走长驻 helper），没有就用内置兜底（自己起短命 helper）。
+    // 兜底是必须的：browser.mjs 会被测试和其它插件直接 import，那些场景拿不到 index.js 注入。
+    return bootAsUser(iso, bin, extraArgs)
+  }
+
   const t0 = Date.now()
   let child
-  const extraArgs = []
-  // 可选代理（内置 mihomo 7891）：境外站点直连会 ERR_HTTP2_PROTOCOL_ERROR / 超时
-  if (process.env.SA_WEB_PROXY) extraArgs.push('--proxy-server=' + process.env.SA_WEB_PROXY)
-  // 逃生口：某些站经代理会 ERR_HTTP2_PROTOCOL_ERROR，可用 SA_WEB_ARGS="--disable-http2" 绕
-  if (process.env.SA_WEB_ARGS) extraArgs.push(...String(process.env.SA_WEB_ARGS).split(/\s+/).filter(Boolean))
   try {
     child = spawn(bin, [
       '--headless=new',
@@ -196,8 +438,18 @@ async function doBoot({ isoDir, exe, bootRetried = false } = {}) {
 }
 
 export function browserStatus() {
-  const running = !!(S.child && !S.child.killed)
-  return { running, product: S.product, bootMs: S.bootMs, isoDir: S.isoDir, exe: S.exe, lastError: S.lastError }
+  // 两条路径的"活着"判据不同：
+  //   pipe 模式看 child 进程
+  //   ws 模式（SYSTEM 降权）没有 child，看 WebSocket readyState === 1(OPEN)
+  const pipeAlive = !!(S.child && !S.child.killed)
+  const wsAlive = !!(S.ws && S.ws.readyState === 1)
+  const running = pipeAlive || wsAlive
+  return {
+    running, product: S.product, bootMs: S.bootMs, isoDir: S.isoDir, exe: S.exe, lastError: S.lastError,
+    mode: wsAlive ? 'user-token' : (pipeAlive ? 'pipe' : null),
+    cdpPort: S.cdpPort || 0,
+    pid: S.childPid || 0,
+  }
 }
 
 /**
@@ -205,11 +457,26 @@ export function browserStatus() {
  * 只 kill 根进程会把 profile 的 SingletonLock 留给下一次启动 —— 实测重启握手直接超时。
  */
 export function closeBrowser() {
+  // ws 模式（SYSTEM 降权）：先关 WS，再用 execFileSync 杀降权进程树。
+  // 注意这里是 ESM，没有 require —— 用顶部已 import 的 execFileSync。
+  try { if (S.ws) { S.ws.close(); S.ws = null } } catch {}
+  try {
+    if (S.childPid) {
+      execFileSync('taskkill', ['/PID', String(S.childPid), '/T', '/F'], { windowsHide: true, timeout: 5000 })
+    }
+  } catch {}
+  S.childPid = 0
+  S.cdpPort = 0
+  S.wsUrl = null
+
+  const hadWs = !!S.wasWsMode   // 关闭前记下这次是不是 ws 模式
+  S.wasWsMode = false
   const c = S.child
   S.child = null; S.toChild = null; S.fromChild = null; S.product = ''
   // 在飞请求必须落地（resolve 带 error），否则调用方永远等下去
   failAllPending('浏览器已关闭')
-  if (!c) return { closed: false }
+  // ws 模式没有 child 进程句柄（进程是降权拉起的，只能 taskkill），但确实关掉了
+  if (!c) return { closed: hadWs }
   try {
     if (c.pid) execFileSync('taskkill', ['/PID', String(c.pid), '/T', '/F'], { windowsHide: true, timeout: 10000, stdio: 'ignore' })
   } catch {}

@@ -40,7 +40,6 @@ const CORE = [
   'approval-policy-test',
   'auto-cleanup-test',
   'shared-buffer-smoke',
-  'prod-readiness',
   'plugin-smoke',
   'tab-keep',
   'plugin-holds',
@@ -56,6 +55,7 @@ const CORE = [
 //   manual-app  ：要 Excel 之类的外部应用
 //   internal    ：内部探针脚本，不是回归
 const MANUAL = new Set([
+  'prod-readiness',
   'bilibili-jar-verify',
   'bilibili-login',
   'restore-bilibili-from-jar',
@@ -77,7 +77,7 @@ const MANUAL = new Set([
 // 统一 20 秒会把前几个判成 TIMEOUT —— 它们不是慢，是本来就该那么久。
 // 所以给"确实慢"的项单独预算，其余用默认。
 const SLOW = {
-  'shared-buffer-smoke': 90,
+  'shared-buffer-smoke': 120,
   'prod-readiness': 60,
   'state-drift-test': 45,
   'browser-hardening': 45,

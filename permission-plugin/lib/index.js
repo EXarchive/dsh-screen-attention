@@ -7,7 +7,7 @@ import { spawn, execFile, execFileSync } from 'node:child_process'
 import { existsSync, writeFileSync, mkdirSync, readdirSync, readFileSync, unlinkSync, appendFileSync, statSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { openPage, openTab, readTab, closeTab, browserStatus, closeBrowser, ensureBrowser, setCookies, listCookies, getCookiesFull, clearCookies } from './browser.mjs'
+import { setUserLauncher, isSystemUser, openPage, openTab, readTab, closeTab, browserStatus, closeBrowser, ensureBrowser, setCookies, listCookies, getCookiesFull, clearCookies } from './browser.mjs'
 import { chromiumProfiles, scanProfile, readCookies, toCdpCookies, jarDir, saveJar, loadJar, listJars, removeJar } from './cookies.mjs'
 // 融合自 dsh-exam-autopilot：答题/考试自动驾驶（exam_* 工具）
 import { apply as applyExam } from './exam/tools.js'
@@ -4589,7 +4589,8 @@ export function apply(ctx) {
         '⑩ 本插件产物统一在 permission-plugin/runtime/（已被 gitignore），别往别处写；' +
         '⑪ 拖拽式验证码（滑块/拼图）的六个要点见 guidance.slider；' +
         '⑫ 要登录态先查插件内 jar（saperm_cookies jars/restore），别急着手动登，详见 guidance.login；' +
-        '⑬ 坐标要换算：health().display.scale 是缩放比，图片/CSS 像素 × 它才是屏幕物理坐标，详见 guidance.scaling。'
+        '⑬ 坐标要换算：health().display.scale 是缩放比，图片/CSS 像素 × 它才是屏幕物理坐标，详见 guidance.scaling；' +
+        '⑭ 本机可能是 SYSTEM 身份（浏览器需降权启动、cookie 扫所有用户目录、环境变量不可信），详见 guidance.systemMode。'
       return { READ_ME_FIRST: readMeFirst, ollama: ollamaRuntimeInfo(),
         // 收件箱未读数：插件在你不在场时攒下的消息（视觉变化/观察完成/答题失败…）
         // 一条 health 就能看出"有没有事等我处理"，不必额外轮询
@@ -4665,6 +4666,15 @@ export function apply(ctx) {
             '⚠️ **浏览器页面元素的 rect 是 CSS 像素**，直接当屏幕坐标点会偏 scale 倍（150% 时偏 1.5 倍，' +
             '且偏移量随位置线性增大，看起来像"越远越不准"）。' +
             '⚠️ 截图缩放（maxW/quality）又叠一层：图宽 ≠ 屏幕宽时，k = physical.w / 图.w。',
+          systemMode:
+            '当前进程可能以 SYSTEM 身份运行（DSH 被这样启动时）。这个身份带来三个必须知道的差异：' +
+            '① **浏览器起不来** —— Chromium 拒绝在 SYSTEM 会话启动（Edge 直接 exit=1002、stderr 全空）。' +
+            '本插件已自动处理：检测到 SYSTEM 就用登录用户的令牌降权拉起浏览器，CDP 改走 port。' +
+            '看 saperm_web 的返回或 browserStatus().mode 确认走的是 user-token 还是 pipe。' +
+            '② **cookie 扫的是 systemprofile** —— process.env.LOCALAPPDATA 指向 C:\\WINDOWS\\system32\\config\\systemprofile，' +
+            '那里 0 条 cookie。插件已自动补扫 C:\\Users\\*\\AppData\\Local；也可用 SA_COOKIE_USER_DIR 显式指定。' +
+            '③ **环境变量不可信** —— process.env.USERNAME 可能仍是启动者的名字（实测 env 是 Administrator 而真实 token 是 SYSTEM）。' +
+            '判断身份用 os.userInfo()，不要读环境变量。',
           login:
             '需要登录态时的顺序，别一上来就开浏览器手动登：' +
             '① **先查插件内已存的 jar** —— saperm_cookies({action:"jars"}) 列出本插件存过的登录态；' +
@@ -4763,6 +4773,17 @@ export function apply(ctx) {
   console.log(`[sa-perm] 权限门已加载（helper=${HELPER_EXE}）。L2=${JSON.stringify(L2_TOOLS)} L3=${JSON.stringify(L3_TOOLS)}`)
 // 提示 AI：工具自带的 9 条操作铁律在 saperm_health().guidance，别跳过
 console.log('[sa-perm] 操作铁律见 saperm_health().READ_ME_FIRST / .guidance（坐标换算·档位·冷启动·NPU熔断·前台保护·清理·配置·exam·preflight）')
+// SYSTEM 下降权启动浏览器：把 helper 的 launch_as_user 注入 browser.mjs
+try {
+  setUserLauncher(async ({ exe, args, cwd }) => {
+    const r = await helperCall('launch_as_user', { exe, args, cwd: cwd || null }, 60000)
+    return r
+  })
+  if (isSystemUser()) {
+    console.log('[sa-perm] 检测到 SYSTEM 身份：浏览器将用登录用户令牌降权启动（CDP over port）')
+  }
+} catch (e) { console.log('[sa-perm] 注入 userLauncher 失败: ' + ((e && e.message) || e)) }
+
 
   // 虚拟 HID 键鼠自举：面板开了 input.driver 才做（默认关 —— 装驱动要管理员、会改设备管理器，
   // 不能默认动用户的机器）。延迟 2.5s + 不阻塞启动；失败只记日志并保持 SendInput 回退。

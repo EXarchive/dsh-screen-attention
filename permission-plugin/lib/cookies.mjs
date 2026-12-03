@@ -16,14 +16,49 @@ import { execFileSync } from 'node:child_process'
 
 const EPOCH_DELTA_SEC = 11644473600n  // 1601-01-01 → 1970-01-01
 
-export function chromiumProfiles() {
+/**
+ * 候选的 "AppData\Local" 根目录。
+ *
+ * 为什么不是一个：本进程常常以 SYSTEM 运行，这时 process.env.LOCALAPPDATA 指向
+ * C:\WINDOWS\system32\config\systemprofile\AppData\Local —— 那是 SYSTEM 自己的
+ * 空 profile，里面 0 条 cookie。真实用户的浏览器 profile 在 C:\Users\<name>\AppData\Local 下，
+ * 必须显式补上，否则 scan 永远返回 rows:0（实测踩过）。
+ *
+ * 覆盖方式：设 SA_COOKIE_USER_DIR 指向某个 AppData\Local（最高优先级）。
+ */
+function candidateLocalDirs() {
+  const out = []
+  const explicit = process.env.SA_COOKIE_USER_DIR
+  if (explicit) { out.push(explicit); return out }
   const la = process.env.LOCALAPPDATA || ''
-  const roots = [
-    ['edge', join(la, 'Microsoft', 'Edge', 'User Data')],
-    ['chrome', join(la, 'Google', 'Chrome', 'User Data')],
-    ['chrome-beta', join(la, 'Google', 'Chrome Beta', 'User Data')],
-    ['brave', join(la, 'BraveSoftware', 'Brave-Browser', 'User Data')],
-  ]
+  if (la) out.push(la)
+  // LOCALAPPDATA 指向 systemprofile（= 当前是 SYSTEM）时，补齐真实用户目录
+  if (!la || /systemprofile/i.test(la)) {
+    try {
+      const usersRoot = 'C:\\Users'
+      for (const e of readdirSync(usersRoot, { withFileTypes: true })) {
+        if (!e.isDirectory()) continue
+        if (/^(Public|Default|Default User|All Users)$/i.test(e.name)) continue
+        const dir = join(usersRoot, e.name, 'AppData', 'Local')
+        if (existsSync(dir)) out.push(dir)
+      }
+    } catch {}
+  }
+  return [...new Set(out)]
+}
+
+export function chromiumProfiles() {
+  const dirs = candidateLocalDirs()
+  const roots = []
+  for (const la of dirs) {
+    roots.push(
+      ['edge', join(la, 'Microsoft', 'Edge', 'User Data')],
+      ['chrome', join(la, 'Google', 'Chrome', 'User Data')],
+      ['chrome-beta', join(la, 'Google', 'Chrome Beta', 'User Data')],
+      ['brave', join(la, 'BraveSoftware', 'Brave-Browser', 'User Data')],
+    )
+  }
+  const rootsLegacy = []  // 已由 candidateLocalDirs() 生成
   const out = []
   for (const [browser, root] of roots) {
     if (!root || !existsSync(root)) continue

@@ -4868,6 +4868,62 @@ class Program
                     dpiAware = true,
                 };
             }
+            case "launch_as_user":
+            {
+                // 以**当前登录用户**身份启动一个进程。
+                // 为什么需要：本进程以 SYSTEM 运行，而 Chromium 系浏览器拒绝在 SYSTEM 下启动
+                // （实测 Edge 直接 exit=1002、stderr 全空、端口不开）。
+                // SYSTEM 有 SeTcbPrivilege，可以 WTSQueryUserToken 拿到交互会话的用户令牌，
+                // 用 CreateProcessAsUser 降权拉起 —— 这样浏览器就跑在真正的桌面会话里，
+                // profile / cookie / GPU 全都正常。
+                string exe = req.TryGetProperty("exe", out var pexe) ? pexe.GetString() : null;
+                string argLine = req.TryGetProperty("args", out var pargs) && pargs.ValueKind == JsonValueKind.Array
+                    ? string.Join(" ", pargs.EnumerateArray().Select(a => a.GetString()))
+                    : (req.TryGetProperty("argsLine", out var pline) ? pline.GetString() : "");
+                string workDir = req.TryGetProperty("cwd", out var pcwd) ? pcwd.GetString() : null;
+                if (string.IsNullOrEmpty(exe) || !System.IO.File.Exists(exe))
+                    return new { ok = false, error = "exe not found: " + exe };
+
+                uint sid = Spawn.WTSGetActiveConsoleSessionId();
+                if (sid == 0xFFFFFFFF) return new { ok = false, error = "no active console session" };
+                IntPtr userTok;
+                if (!Spawn.WTSQueryUserToken(sid, out userTok) || userTok == IntPtr.Zero)
+                    return new { ok = false, error = "WTSQueryUserToken failed for session " + sid + ", err=" + Marshal.GetLastWin32Error() };
+
+                IntPtr primary = IntPtr.Zero;
+                try
+                {
+                    // 需要 primary token 才能 CreateProcessAsUser（WTSQueryUserToken 给的是 impersonation token）
+                    if (!Spawn.DuplicateTokenEx(userTok, 0xF01FF /* TOKEN_ALL_ACCESS */, IntPtr.Zero,
+                        (int)2 /* SecurityImpersonation */, (int)1 /* TokenPrimary */, out primary))
+                        return new { ok = false, error = "DuplicateTokenEx failed, err=" + Marshal.GetLastWin32Error() };
+
+                    // 环境块要用用户的环境（否则浏览器读不到 %LOCALAPPDATA%，profile 会写到 SYSTEM 目录）
+                    IntPtr env;
+                    Spawn.CreateEnvironmentBlock(out env, primary, false);
+
+                    var si = new Spawn.STARTUPINFO();
+                    si.cb = Marshal.SizeOf(si);
+                    si.lpDesktop = "winsta0\\default";   // 必须指定，否则进程在非交互桌面启动，看不见也拿不到 GPU
+                    var pi = new Spawn.PROCESS_INFORMATION();
+                    string cmdLine = "\"" + exe + "\" " + argLine;
+                    bool created = Spawn.CreateProcessAsUser(primary, exe, cmdLine, IntPtr.Zero, IntPtr.Zero, false,
+                        0x00000400 /* CREATE_UNICODE_ENVIRONMENT */, env, string.IsNullOrEmpty(workDir) ? null : workDir, ref si, out pi);
+                    int lastErr = Marshal.GetLastWin32Error();
+                    if (env != IntPtr.Zero) Spawn.DestroyEnvironmentBlock(env);
+                    if (!created)
+                        return new { ok = false, error = "CreateProcessAsUser failed, err=" + lastErr };
+                    int pidOut = (int)pi.dwProcessId;
+                    if (pi.hProcess != IntPtr.Zero) Spawn.CloseHandle(pi.hProcess);
+                    if (pi.hThread != IntPtr.Zero) Spawn.CloseHandle(pi.hThread);
+                    return new { ok = true, pid = pidOut, sessionId = sid, launchedBy = "user-token" };
+                }
+                finally
+                {
+                    if (primary != IntPtr.Zero) Spawn.CloseHandle(primary);
+                    if (userTok != IntPtr.Zero) Spawn.CloseHandle(userTok);
+                }
+            }
             case "health":
                 {
                     // 诊断用：npu 请求时先跑一次 EP 注册，把 WinMlStatus 带进返回值
