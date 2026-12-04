@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { setUserLauncher, isSystemUser, openPage, openTab, readTab, closeTab, browserStatus, closeBrowser, ensureBrowser, setCookies, listCookies, getCookiesFull, clearCookies } from './browser.mjs'
 import { chromiumProfiles, scanProfile, readCookies, toCdpCookies, jarDir, saveJar, loadJar, listJars, removeJar } from './cookies.mjs'
 // 融合自 dsh-exam-autopilot：答题/考试自动驾驶（exam_* 工具）
-import { apply as applyExam } from './exam/tools.js'
-import { setHelperBridge as setExamHelperBridge } from './exam/core/input/helper.mjs'
+import { apply as applyExam } from '../local-exam/tools.js'
+import { setHelperBridge as setExamHelperBridge } from '../local-exam/core/input/helper.mjs'
 import { createBus } from './status-bus.mjs'
 import { createFocusStore } from './focus.mjs'
 import { createControl } from './control.mjs'
@@ -4807,7 +4807,7 @@ try {
   // 为什么默认不加载：用户已经不用答题了；这坨 6108 行 + 13 个工具白占工具面。
   // 要恢复：设 SA_EXAM=1（或 control 里 exam.enabled=true）再重启。
   //
-  // ⚠️ 已知风险：exam/tools.js 自己也 `ctx.on('tools/pre-execute')`（管 exam_* 写动作），
+  // ⚠️ 已知风险：local-exam/tools.js 自己也 `ctx.on('tools/pre-execute')`（管 exam_* 写动作），
   // 而主插件的门在同一事件上（管 saperm_* 的 L2/L3）。如果 DSH 的 waterfall 是
   // "后注册覆盖先注册"，那么 SA_EXAM=1 时 exam 的门会把主插件的门盖掉 ——
   // 表现是 saperm_click 不再需要审批。默认不加载 exam，所以日常路径不受影响。
@@ -4821,7 +4821,7 @@ try {
   })()
   if (examWanted) {
     // 动态 import：只在真要挂载时才解析那 6108 行
-    Promise.all([import('./exam/tools.js'), import('./exam/core/input/helper.mjs')])
+    Promise.all([import('../local-exam/tools.js'), import('../local-exam/core/input/helper.mjs')])
       .then(([toolsMod, helperMod]) => {
         helperMod.setHelperBridge((cmd, args, timeoutMs) => helperCall(cmd, args, timeoutMs), () => !!helperSingleton.online)
         toolsMod.apply(ctx)

@@ -1,11 +1,30 @@
 # dsh-screen-attention
 
-DSH 屏幕感知与桌面操作插件。C# helper（ONNX 本地推理 + WinForms 浮窗）+ JS 工具层（**45 个 `saperm_*` 工具**），通过 stdio JSON-RPC 通信。
+让 AI 真正**看见并操作**这台电脑。
 
-- 本地推理：OCR / 物体检测 / 场景分类 / 动漫脸 / 角色识别，0 token 消耗
-- 内置 VLM 运行时（`permission-plugin/vendor/`，可选）：本地看懂画面内容，不依赖系统安装任何东西
-- 浮窗同框：画面 16:9 在上、讲解字幕在下、状态条最底，三分区不重叠
-- 运行时零控制台：所有子进程静默启动；生命周期全绑定，关一个全关
+C# helper（ONNX 本地推理 + WinForms 浮窗）+ JS 工具层（**50 个 `saperm_*` 工具**），通过 stdio JSON-RPC 通信。
+
+## 能做什么
+
+| 能力 | 说明 |
+|---|---|
+| **屏幕感知** | PaddleOCR（中英混排）/ YOLOv8 物体检测 / 动漫脸 / 场景分类 / 角色特征匹配 —— 全部本地推理，**0 token** |
+| **看懂画面** | 可选内置 VLM 运行时（`permission-plugin/vendor/`），不依赖系统安装任何东西 |
+| **精确输入** | 三后端：UIA 无障碍（不移动鼠标、可点后台窗口）→ SendInput → 虚拟 HID（设备管理器里真实存在的键鼠，过 SendInput 被过滤的场景） |
+| **按文本点** | `saperm_act` 按可见文字点击，自己走 UIA→OCR 策略链，不用算坐标 |
+| **窗口与坐标** | 窗口锁定 / 区域选区 / **DPI 缩放换算**（三套坐标：图片像素、CSS 像素、屏幕物理像素） |
+| **后台浏览器** | 隔离 profile 的常驻 headless Chromium，CDP 通信；**SYSTEM 身份下自动降权启动**（Chromium 拒绝在 SYSTEM 跑） |
+| **可观测面板** | 插在 DSH 主界面里，17 项运行参数实时可调，SSE 推送不轮询 |
+| **审批门** | 全部走 DSH 原生 `tools/pre-execute`：普通输入会话级授权（L2）、高危逐次审批（L3）、急停锁、恢复需确认 |
+
+## 设计取舍（值得先知道）
+
+- **零 npm 运行时依赖**：只靠 Node 标准库 + peerDep `dsh`
+- **产物统一在 `permission-plugin/runtime/`**（shots/logs/state/cache），整体 gitignore，删掉不影响功能
+- **成本梯度**：`look({mode})` 三档 —— peek（只截图）/ read（OCR+元素，最快）/ understand（VLM）。按需升级，不无脑上重模型
+- **失败不静默降级**：显式选 `gpu` 却没 GPU 会报错，不会悄悄跑 CPU
+- **操作前先讲一句**：默认开 `narrate.beforeAction`，每次点击/输入前用语音说清要做什么——它说错的那一刻你就知道要拦
+- **接手先读 `saperm_health`**：返回值第一个字段 `READ_ME_FIRST` + `guidance` 是 14 条操作铁律（坐标换算 / 档位 / 冷启动 / NPU 熔断 / 前台保护 / 清理 / 配置 / preflight 判读 / SYSTEM 模式 / 登录 jar / 缩放）
 
 ---
 
