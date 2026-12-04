@@ -216,12 +216,44 @@ GPU 后端双保留：`cuda_v12`（RTX 20/30/40）+ `cuda_v13`（RTX 50）+ `vul
 
 ## 开发
 
+### 双轨：源码一起改，装成真实包验
+
+插件有**两种运行形态**，两者暴露的问题不一样：
+
+| 形态 | 怎么装 | 特点 |
+|---|---|---|
+| **link 模式** | `dsh plugin add <源码路径>` | symlink 指过去，改代码立即反映。**但整个目录都可见**，所以「引用包里没有的文件夹」「helper 路径解析到包外」这类问题永远看不出来 |
+| **真实包模式** | `dsh plugin add <tarball>` | 真目录，只有 `files` 白名单里的 15 个文件。用户拿到的就是这个 |
+
+**日常按这个循环走**：
+
+```powershell
+# 1. 真实包模式下发现问题（用户视角）
+# 2. 改源码、跑测试
+# 3. 一条命令重打 + 重装，回到真实包模式
+powershell -ExecutionPolicy Bypass -File rebuild-install.ps1
+#    重装后重启 DSH 生效
+
+# 需要改版本号时
+powershell -ExecutionPolicy Bypass -File rebuild-install.ps1 -Bump patch
+
+# 要回到 link 模式（改代码立即生效）
+dsh plugin --profile web add "C:\Users\Administrator\PycharmProjects\dsh-screen-attention\permission-plugin"
+```
+
+`rebuild-install.ps1` 做 7 件事：读版本 → `npm pack` → **验证包里没有做题模块**（有就拒绝安装）→ 卸旧版 → 装 tarball → 确认是 `real-dir` 而不是 symlink → 确认 helper 可达。
+
+> 这一步真的会抓出东西。切到真实包模式的第一次就发现两个致命问题：`lib/index.js` 顶部两行静态 import 指向不随包分发的 `local-exam/`，导致**整个插件加载失败**；以及 `HELPER_EXE` 只找 `../helper`（装到 `node_modules` 后指向不存在的位置），`helper.online` 恒为 false。两者在 link 模式下都看不出来。
+
+### 常用命令
+
 ```powershell
 # helper 改动后部署（同步 + MD5 校验）
 cd helper && dotnet build -c Release -o bin\Release\next && .\deploy.ps1
 
 # 全量回归（7 个套件，各自起 helper，串行，约 2 分钟）
-node tests/run-all.mjs        # --list 只看清单
+node tests/run-core.mjs       # --list 只看清单
+node tests/run-all.mjs
 
 # 静态体检（类尺寸 / JS↔C# 接口一致性）
 node scripts/audit.mjs
@@ -229,6 +261,7 @@ node scripts/audit.mjs
 
 - 改工具注册后必须重启 DSH；热重载不可靠（实测线上可能停在旧模块），判别式自检与重启步骤见 `docs/RESTART.md`。
 - 批量增删 register 块后必须跑 apply 探针（真实 ctx 注册一遍），`node --check` 查不出未定义引用。
+- **改完 `permission-plugin/lib/index.js` 别只看本地加载**：本地有 `local-exam/`，很多「包缺文件」类问题在那里被掩盖。配合 `rebuild-install.ps1` 验一遍。
 
 ### 回归套件（`node tests/run-all.mjs`）
 
