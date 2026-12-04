@@ -7,11 +7,18 @@ import { spawn, execFile, execFileSync } from 'node:child_process'
 import { existsSync, writeFileSync, mkdirSync, readdirSync, readFileSync, unlinkSync, appendFileSync, statSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { homedir } from 'node:os'
 import { setUserLauncher, isSystemUser, openPage, openTab, readTab, closeTab, browserStatus, closeBrowser, ensureBrowser, setCookies, listCookies, getCookiesFull, clearCookies } from './browser.mjs'
 import { chromiumProfiles, scanProfile, readCookies, toCdpCookies, jarDir, saveJar, loadJar, listJars, removeJar } from './cookies.mjs'
 // 融合自 dsh-exam-autopilot：答题/考试自动驾驶（exam_* 工具）
-import { apply as applyExam } from '../local-exam/tools.js'
-import { setHelperBridge as setExamHelperBridge } from '../local-exam/core/input/helper.mjs'
+// ⚠️ **不要在这里静态 import local-exam**。曾经是：
+//      import { apply as applyExam } from '../local-exam/tools.js'
+//      import { setHelperBridge as setExamHelperBridge } from '../local-exam/core/input/helper.mjs'
+//   local-exam/ 不在 npm 包的 files 白名单里（做题模块不进发布物），
+//   静态 import 会让**整个插件**加载失败：
+//      Cannot find module '.../local-exam/tools.js' imported from .../lib/index.js
+//   本地有那个目录所以看不出来，装成真实用户的包立刻炸。
+//   已改成动态 import（见下面 SA_EXAM 分支），模块不在时只影响那 13 个工具，主插件照常工作。
 import { createBus } from './status-bus.mjs'
 import { createFocusStore } from './focus.mjs'
 import { createControl } from './control.mjs'
@@ -25,14 +32,24 @@ export const name = 'dsh-screen-attention-perm'
 export const inject = ['tools', 'agents']
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+// helper 可执行文件的查找顺序（第一个存在的胜出）：
+//   ① SA_HELPER_EXE 环境变量（显式指定，最高优先级）
+//   ② PACKAGE_ROOT/../helper/bin/...  —— **源码/git clone 布局**（setup.ps1 在仓库根 build 到 helper/bin）
+//   ③ ~/.dsh/screen-attention/helper/bin/... —— **npm/tarball 安装布局**
+//      从 npm 装时，插件在 node_modules/<name>/ 下，② 会指向 node_modules/helper（不存在），
+//      所以必须有 ③：用户数据目录里的 helper 由 setup.ps1（或用户手动）放到那里。
+//   ④ 兜底返回 ② 的路径（让报错信息里能看到期望位置）
+const HELPER_SEARCH = [
+  join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe'),
+  join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net9.0-windows10.0.19041.0', 'SaHelper.exe'),
+  join(homedir(), '.dsh', 'screen-attention', 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe'),
+  join(homedir(), '.dsh', 'screen-attention', 'helper', 'bin', 'Release', 'net9.0-windows10.0.19041.0', 'SaHelper.exe'),
+  join(PACKAGE_ROOT, 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe'),
+]
 const HELPER_EXE =
   process.env.SA_HELPER_EXE ||
-  // 版本目录不再写死（helper 已升到 net10 以支持虚拟 HID 驱动）；优先新版本，回落旧版本
-  [
-    join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe'),
-    join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net9.0-windows10.0.19041.0', 'SaHelper.exe'),
-  ].find((p) => { try { return existsSync(p) } catch { return false } })
-    || join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe')
+  HELPER_SEARCH.find((p) => { try { return existsSync(p) } catch { return false } }) ||
+  HELPER_SEARCH[0]
 
 const L2_TOOLS = ['saperm_press', 'saperm_click', 'saperm_scroll', 'saperm_type', 'saperm_hotkey', 'saperm_clipboard', 'saperm_activate', 'saperm_excel', 'saperm_fill', 'saperm_act', 'saperm_say', 'saperm_overlay', 'saperm_topmost', 'saperm_hid', 'saperm_stroke', 'saperm_invoke']
 const L3_TOOLS = ['saperm_drag', 'saperm_doubleclick']

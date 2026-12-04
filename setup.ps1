@@ -66,6 +66,22 @@ if ($SkipBuild) {
   $exe = Get-ChildItem (Join-Path $helperDir 'bin/Release') -Recurse -Filter 'SaHelper.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
   if (-not $exe) { throw 'SaHelper.exe not found after build' }
   Write-Host "      ok: $($exe.FullName)"
+
+  # Also copy into the user data dir: an npm/tarball-installed plugin is NOT in the
+  # repo layout, so it only finds the helper under ~/.dsh/screen-attention/helper/bin/...
+  # Keeping both locations means git-clone and npm-install layouts both work.
+  $userHelper = Join-Path $env:USERPROFILE '.dsh\screen-attention\helper\bin\Release'
+  Write-Host "      copying helper to user data dir: $userHelper"
+  New-Item -ItemType Directory -Force -Path $userHelper | Out-Null
+  $builtVer = Split-Path $exe.DirectoryName -Leaf   # e.g. net10.0-windows10.0.26100.0
+  $userVerDir = Join-Path $userHelper $builtVer
+  New-Item -ItemType Directory -Force -Path $userVerDir | Out-Null
+  Copy-Item (Join-Path $exe.DirectoryName '*') $userVerDir -Recurse -Force -ErrorAction SilentlyContinue
+  if (Test-Path (Join-Path $userVerDir 'SaHelper.exe')) {
+    Write-Host "      ok: $userVerDir"
+  } else {
+    Write-Host '      WARNING: copy to user data dir failed; npm-installed plugin may not find helper'
+  }
 }
 
 # ---------------- 3. ONNX models ----------------
