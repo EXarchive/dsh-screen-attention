@@ -91,15 +91,42 @@ if ($SkipVlm) {
   if ($LASTEXITCODE -ne 0) { throw "setup-runtime.ps1 failed with exit code $LASTEXITCODE" }
 }
 
-# ---------------- done ----------------
+# ---------------- 5. register into DSH ----------------
+Step 5 'register plugin into DSH'
+$pluginDir = Join-Path $root 'permission-plugin'
+if (-not (Test-Path (Join-Path $pluginDir 'package.json'))) {
+  throw "permission-plugin/package.json not found at $pluginDir"
+}
+$dshCmd = Get-Command dsh -ErrorAction SilentlyContinue
+if (-not $dshCmd) {
+  Write-Host '      WARNING: dsh command not found in PATH.'
+  Write-Host '               Register manually after installing DSH:'
+  Write-Host ('               dsh plugin add "' + $pluginDir + '"')
+} else {
+  Write-Host "      registering: $pluginDir"
+  # dsh plugin add forwards to pnpm add; a local path becomes a link:
+  $reg = & dsh plugin add $pluginDir 2>&1
+  $reg | ForEach-Object { "      $_" }
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host ''
+    Write-Host '      registration failed. Common causes:'
+    Write-Host '        - dsh profile not initialized yet (run dsh once, then retry)'
+    Write-Host '        - pnpm unavailable (dsh bundles it; check dsh --version)'
+    Write-Host ('      manual command: dsh plugin add "' + $pluginDir + '"')
+  } else {
+    Write-Host '      ok: plugin registered (linked to this folder)'
+  }
+}
+
 Write-Host ''
 Write-Host '########## done ##########'
 Write-Host ''
-Write-Host 'Next: install the plugin into DSH'
-Write-Host '      dsh plugin add <path or npm name of permission-plugin>'
+Write-Host 'Restart DSH to load the plugin (tool registry is snapshotted at startup):'
+Write-Host '  1) taskkill /IM node.exe /F'
+Write-Host '  2) start DSH again (DshLauncher or run-dsh.bat)'
 Write-Host ''
-Write-Host 'Sanity check after DSH restart (in a session):'
-Write-Host '      saperm_health   -> helper online, models list, scheme'
-Write-Host '      saperm_look {mode:"read"}   -> local OCR works'
+Write-Host 'Sanity check after restart (in a DSH session):'
+Write-Host '      saperm_health                 -> helper online + display scale + guidance'
+Write-Host '      saperm_look {mode:"read"}     -> local OCR works'
 Write-Host '      saperm_look {mode:"understand"} -> VLM works (needs step 4)'
 Write-Host ''
