@@ -3199,7 +3199,7 @@ class Program
                 {
                     long hwndL = req.TryGetProperty("hwnd", out var pwh) ? pwh.GetInt64() : 0;
                     string tp = req.TryGetProperty("title", out var pwt) ? (pwt.GetString() ?? "") : "";
-                    int maxW = req.TryGetProperty("maxW", out var pmw) ? pmw.GetInt32() : 1260;
+                    int maxW = req.TryGetProperty("maxW", out var pmw) ? pmw.GetInt32() : 1600;
                     IntPtr hw = hwndL > 0 ? new IntPtr(hwndL) : (tp.Length > 0 ? new IntPtr(Win.FindWindowByTitle(tp)) : IntPtr.Zero);
                     if (hw == IntPtr.Zero) return new { ok = false, error = "找不到窗口" };
 
@@ -3414,7 +3414,7 @@ class Program
                     //   积分 = 分不高但一直在动，攒够量才留（一镜到底没有尖峰，只能靠这个）
                     // 静止画面天然只出一张 —— 这就是"静止几乎不花钱"的来源。
                     int frames = Math.Clamp(req.TryGetProperty("frames", out var pf) ? pf.GetInt32() : 4, 1, 12);
-                    int maxW = req.TryGetProperty("maxW", out var pmw) ? pmw.GetInt32() : 1260;
+                    int maxW = req.TryGetProperty("maxW", out var pmw) ? pmw.GetInt32() : 1600;
                     int intervalMs = Math.Clamp(req.TryGetProperty("intervalMs", out var pim) ? pim.GetInt32() : 120, 40, 5000);
                     int gap = Math.Clamp(req.TryGetProperty("gap", out var pg) ? pg.GetInt32() : 2, 0, 12);
                     bool pick = !(req.TryGetProperty("select", out var psel) && psel.GetBoolean() == false);

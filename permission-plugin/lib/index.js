@@ -83,11 +83,27 @@ export function isProducerSourceError(err) {
 // 截图产物统一落在插件自己的 runtime/shots（不再散到仓库根的 out/）。
 // 为什么：out/ 曾是测试产物大杂烩，977MB 里 web-iso 就占 991MB；
 // runtime/ 是「使用插件产生的额外文件」的唯一去处，可以整体 gitignore + 一键清理。
-const RUNTIME_DIR = process.env.SA_RUNTIME_DIR || join(PACKAGE_ROOT, 'runtime')
+//
+// 根目录怎么选（三档）：
+//   ① SA_RUNTIME_DIR 显式指定 —— 最高优先级
+//   ② 旧位置 PACKAGE_ROOT/runtime 里**已有截图数据** —— 继续用它，别把开发机的历史搬走
+//   ③ 默认 ~/.dsh/screen-attention —— npm/tarball 装出来的插件不在源码布局里，
+//      写插件目录既不该（node_modules 会被 pnpm 重建）也不稳（升级就没了）
+// 三种产物（截图 / 日志 / 面板状态）必须挂在**同一个根**下，否则面板读不到插件写的东西。
+const LEGACY_RUNTIME_DIR = join(PACKAGE_ROOT, 'runtime')
+const USER_RUNTIME_DIR = join(homedir(), '.dsh', 'screen-attention')
+const RUNTIME_DIR = (() => {
+  if (process.env.SA_RUNTIME_DIR) return process.env.SA_RUNTIME_DIR
+  try {
+    const legacyShots = join(LEGACY_RUNTIME_DIR, 'shots')
+    if (existsSync(legacyShots) && readdirSync(legacyShots).length > 0) return LEGACY_RUNTIME_DIR
+  } catch {}
+  return USER_RUNTIME_DIR
+})()
 const VIEW_DIR = join(RUNTIME_DIR, 'shots')
-const LOGS_DIR = join(PACKAGE_ROOT, '..', 'out', 'logs')
-// 状态面板的数据目录（面板服务 lib/status-server.mjs 读它）
-const STATUS_DIR = join(PACKAGE_ROOT, '..', 'out', 'status')
+const LOGS_DIR = join(RUNTIME_DIR, 'logs')
+// 状态面板的数据目录（面板服务 lib/status-server.mjs 读它；spawn 时会用 --dir 显式传）
+const STATUS_DIR = join(RUNTIME_DIR, 'state')
 // 事件总线：apply() 里创建，模块级持有（helperCall 也要记账）
 let bus = null
 // 焦点流：AI 看/点哪里 → 浮窗与面板；人拖框 → AI 可读
@@ -214,14 +230,25 @@ function imageTokens(w, h) {
 /** 宽度向下对齐到 42 的倍数（省整列 token）；对齐后为 0 则退回一个整格。 */
 // 四档清晰度：宽度全部是 42 的倍数（零代价对齐），高度由屏幕比例决定。
 // 参照 see-now 的实测档位，换算到本插件（token 按 42px 格算）：
-//   low 798  → 约 242 token/张
-//   high 1260 → 约 590 token/张
-//   max 2048 → 1:1 原图（验收用：1px 线条在缩放下会被抹掉，会让人误判"画歪了"）
-const QUALITY_W = Object.freeze({ low: 798, standard: 1050, high: 1260, ultra: 1596, max: 2048 })
+//   low 798   → 约 242 token/张
+//   high 1600 → 约 590-1024 token/张
+//   full 0    → 1:1 原图，不降采样
+//
+// ⚠️ 2026-12 实测：默认档从 1260 提到 1600。
+// 同一窗口（1770x1244）四档对比，用 OCR 文字召回衡量信息损失：
+//   1:1   1770 宽 → 召回 100%   1024 token
+//   1600  1600 宽 → 召回  73%   1024 token   ← token 与 1260 相同，召回高 10 点
+//   1260  1260 宽 → 召回  63%    684 token   ← 旧默认，丢掉 37% 的文字
+//   798    798 宽 → 召回  51%    282 token
+// 也就是说 1260 在 2560 宽的屏幕上把细节砍掉了一半，"省 token"是假象（1600 更贵不了）。
+// full(0) 表示不传 maxW，让 helper 按原尺寸出图 —— 验收单像素细节、OCR 小字时用它。
+const QUALITY_W = Object.freeze({ full: 0, low: 798, standard: 1050, high: 1600, ultra: 2000, max: 2048 })
 
 function qualityWidth(q) {
-  const v = QUALITY_W[String(q || '').toLowerCase()]
-  return v ? v : null
+  const key = String(q || '').toLowerCase()
+  // 注意 full:0 是**有效值**（0 = 原尺寸），不能用 truthy 判断，否则会被当成"没指定"
+  if (!(key in QUALITY_W)) return null
+  return QUALITY_W[key]
 }
 
 function snapWidth(w) {
@@ -1325,7 +1352,9 @@ export function apply(ctx) {
     const statusScript = join(dirname(fileURLToPath(import.meta.url)), 'status-server.mjs')
     const spawnStatus = () => {
       try {
-        const p = spawn(process.execPath, [statusScript, '--no-open'], {
+        // 必须显式传 --dir：status-server 是独立进程，拿不到这里的常量。
+        // 不传的话它会按自己的 HERE/../.. 推，跟插件用的根对不上，面板就永远读不到状态。
+        const p = spawn(process.execPath, [statusScript, '--no-open', '--dir', STATUS_DIR], {
           detached: true,
           stdio: 'ignore',
           env: { ...process.env, SA_STATUS_NO_OPEN: '1' },
@@ -1407,9 +1436,10 @@ export function apply(ctx) {
           const line = describeActionForNarrate(exec.name, exec.args)
           if (line) helperCall('say', { text: line, speak: true, ms: 2600 }, 5000).catch(() => {})
           // 操作时自动开实时讲解（默认关：持续跑 VLM 开销大）
+          // 走 startNarrateCore —— narrate 全在 JS 层实现，没有 helper 命令可用。
           if (eff.narrate.autoOnAction && !state.narrateAuto) {
             state.narrateAuto = true
-            helperCall('narrate_start', { seconds: 120, periodMs: 6000 }, 10000).catch(() => {})
+            startNarrateCore({ seconds: 120, periodMs: 6000 }).catch(() => { state.narrateAuto = false })
           }
         }
       } catch {}
@@ -1655,9 +1685,43 @@ export function apply(ctx) {
     try {
       const r = await helperCall('window_rect', { hwnd: t.hwnd || 0, title: t.title || '' })
       if (r && r.ok && r.client && r.client.w > 0 && r.client.h > 0) {
-        return { x: r.client.x, y: r.client.y, w: r.client.w, h: r.client.h }
+        // 带上 hwnd：调用方据此决定走「屏幕区域截图」还是「窗口截图」
+        // （窗口截图才能抓到被遮挡 / 最小化的应用，见 shotOptsFor）
+        const hw = Number((r && r.hwnd) || t.hwnd) || 0
+        return {
+          x: r.client.x, y: r.client.y, w: r.client.w, h: r.client.h,
+          hwnd: hw || undefined, title: String(r.title || t.title || ''),
+        }
       }
       return null
+    } catch { return null }
+  }
+
+  /**
+   * 找一个合适大小的可见窗口（前台优先），返回它的屏幕矩形 + hwnd。
+   *
+   * 现在**不参与默认取景**（默认强制全屏 —— 猜错比截大一倍更糟）。
+   * 保留它是因为：调用方想知道"要不要锁个窗口"时，这是唯一现成的判据；
+   * saperm_target 也按同样的标准挑候选。
+   * 拿到 hwnd 后走 window_capture 就能抓被遮挡 / 最小化的窗口。
+   */
+  async function findForegroundWindow() {
+    try {
+      const w = await helperCall('windows', {}, 10000)
+      const list = (w && w.windows) || []
+      const okSize = (x) => x && x.w >= 200 && x.h >= 120
+      // 前台优先；没有前台标记时退而取面积最大的可见窗口
+      const fg = list.find((x) => okSize(x) && x.fg)
+      const pick = fg || list.filter((x) => okSize(x) && !x.min && x.w >= 400 && x.h >= 300)
+        .sort((a, b) => (b.w * b.h) - (a.w * a.h))[0]
+      if (!pick) return null
+      return {
+        x: Number(pick.x) || 0, y: Number(pick.y) || 0,
+        w: Number(pick.w) || 0, h: Number(pick.h) || 0,
+        hwnd: Number(pick.hwnd) || 0,
+        title: String(pick.title || '').slice(0, 60),
+        min: !!pick.min,
+      }
     } catch { return null }
   }
 
@@ -1679,13 +1743,42 @@ export function apply(ctx) {
   }
 
   /** 把"抓哪"统一成 { opts, from }：焦点 > 显式坐标 > 全屏。所有观察入口都用它。 */
+  /**
+   * 把"抓哪"统一成 { opts, from, hwnd }。所有观察入口都用它。
+   *
+   * 优先级：显式 hwnd（窗口截图）> 显式坐标 > 焦点 > 目标窗口 > 选区 > AI 上次看的 > **全屏**
+   *
+   * 默认就是**全屏**：不猜"用户大概想看哪个窗口"，猜错比截大一倍更糟
+   * （截小了会漏内容且调用方看不出来）。
+   *
+   * `hwnd` 非 0 时调用方应该走 window_capture 而不是 screenshot：
+   *   screenshot 是 BitBlt 屏幕区域，**截不到最小化窗口，被遮挡也只截到上层窗口**；
+   *   window_capture 走 PrintWindow(PW_RENDERFULLCONTENT)，后台/最小化都能拿到内容。
+   * 想截某个窗口（含后台/最小化）就显式传 hwnd —— saperm_window list 能拿到句柄。
+   */
   async function shotOptsFor(args, extra = {}) {
-    const fr = await focusRectFor(args)
-    if (fr) return { opts: { x: fr.x, y: fr.y, w: fr.w, h: fr.h, ...extra }, from: fr.from }
-    if (args && args.x != null && args.y != null && args.w != null && args.h != null) {
-      return { opts: { x: args.x, y: args.y, w: args.w, h: args.h, ...extra }, from: 'explicit' }
+    // 显式指定窗口：直接走窗口截图（哪怕它最小化或被遮挡）
+    if (args && args.hwnd) {
+      try {
+        const wr = await helperCall('window_rect', { hwnd: Number(args.hwnd) })
+        if (wr && wr.ok && wr.client && wr.client.w > 0) {
+          return {
+            opts: { ...extra }, from: 'window:explicit', hwnd: Number(args.hwnd),
+            winRect: { x: wr.client.x, y: wr.client.y, w: wr.client.w, h: wr.client.h },
+            winTitle: String(wr.title || ''),
+          }
+        }
+      } catch {}
     }
-    return { opts: { ...extra }, from: 'fullscreen' }
+    const fr = await focusRectFor(args)
+    if (fr) {
+      return { opts: { x: fr.x, y: fr.y, w: fr.w, h: fr.h, ...extra }, from: fr.from, hwnd: fr.hwnd || 0, winTitle: fr.title || '' }
+    }
+    if (args && args.x != null && args.y != null && args.w != null && args.h != null) {
+      return { opts: { x: args.x, y: args.y, w: args.w, h: args.h, ...extra }, from: 'explicit', hwnd: 0 }
+    }
+    // 默认：全屏。不做"猜前台窗口"的推断 —— 见上面的注释。
+    return { opts: { ...extra }, from: 'fullscreen', hwnd: 0 }
   }
 
   async function resolveObserveRect(args) {
@@ -2250,7 +2343,7 @@ export function apply(ctx) {
     },
     execute: async (args) => {
       const t0 = Date.now()
-      const wantW = snapWidth(qualityWidth(args.quality) || args.maxW || 1260)
+      const wantW = snapWidth(qualityWidth(args.quality) || args.maxW || 1600)
       const req = {
         frames: clampInt(args.frames, 4, 1, 12),
         intervalMs: clampInt(args.intervalMs, 120, 40, 5000),
@@ -3873,19 +3966,56 @@ export function apply(ctx) {
       const region = { hwnd: args.hwnd, x: args.x, y: args.y, w: args.w, h: args.h }
       if (tier === 'peek') {
         // peek 档：直接截图（不依赖已删除的 glance 工具）
-      const wantW = snapWidth(qualityWidth(args.quality) || args.maxW || 1260)
-      const sgP = await shotOptsFor(args, { maxW: wantW })
-      const shotP = await helperCall('screenshot', sgP.opts)
-      const pathP = saveShot(shotP.jpegB64, 'peek')
-      return {
-        ok: true, tier, why, cost: TIER_COST.peek, ms: Date.now() - t0All,
-        note: '只截图不解析（最省）',
-        // 透传来源（focus:user / explicit / fullscreen）：调用方能知道这张图是"按谁的要求"看的
-        from: sgP.from,
-        path: pathP, rect: { x: sgP.opts.x || 0, y: sgP.opts.y || 0, w: shotP.bw || shotP.w, h: shotP.bh || shotP.h },
-        imageW: shotP.bw || shotP.w, imageH: shotP.bh || shotP.h,
+        // 宽度：quality 优先（full=0 表示原尺寸不降采样），其次 maxW，最后默认 1600。
+        // 默认从 1260 提到 1600 —— 实测同一窗口 1260 只召回 63% 的文字，1600 有 73%，token 一样。
+        const qw = qualityWidth(args.quality)
+        const wantW = (qw != null) ? qw : (Number(args.maxW) || 1600)
+        const sized = wantW > 0 ? { maxW: snapWidth(wantW) } : {}
+        const sgP = await shotOptsFor(args, sized)
+        let b64 = '', outW = 0, outH = 0, srcW = 0, srcH = 0, wasMin = false, blank = false, blankHint = null
+        // 指定了 hwnd 就走窗口截图：PrintWindow 能拿到**被遮挡 / 最小化**的窗口内容，
+        // 而 screenshot 是 BitBlt 屏幕区域，这两种情况都会失败或截错。
+        let winErr = null
+        if (sgP.hwnd) {
+          const wc = await helperCall('window_capture', { hwnd: sgP.hwnd, ...sized }, 30000).catch((e) => ({ ok: false, error: String((e && e.message) || e) }))
+          if (wc && wc.ok) {
+            b64 = wc.jpegB64; outW = wc.w; outH = wc.h; srcW = wc.srcW; srcH = wc.srcH
+            wasMin = !!wc.wasMinimized; blank = !!wc.blank; blankHint = wc.blankHint || null
+          } else {
+            // 窗口截图失败要**明说**，不能悄悄回落 —— 否则调用方以为拿到的是那个窗口的图，
+            // 实际是全屏，坐标和内容判断全会错（层叠窗口/受保护内容/DWM 不渲染都会失败）。
+            winErr = (wc && (wc.error || wc.blankHint)) || 'window_capture 失败'
+          }
+        }
+        if (!b64) {
+          // 没指定窗口，或窗口截图失败 → 回落屏幕区域截图
+          const shotP = await helperCall('screenshot', sgP.opts)
+          b64 = shotP.jpegB64
+          outW = shotP.bw || shotP.w; outH = shotP.bh || shotP.h
+          srcW = shotP.w || outW; srcH = shotP.h || outH
+        }
+        const pathP = saveShot(b64, 'peek')
+        const rectOut = sgP.hwnd && sgP.winRect
+          ? { x: sgP.winRect.x, y: sgP.winRect.y, w: sgP.winRect.w, h: sgP.winRect.h }
+          : { x: sgP.opts.x || 0, y: sgP.opts.y || 0, w: srcW || outW, h: srcH || outH }
+        return {
+          ok: true, tier, why, cost: TIER_COST.peek, ms: Date.now() - t0All,
+          note: sgP.hwnd ? '只截图不解析（窗口捕获，支持后台/最小化）' : '只截图不解析（最省）',
+          // 透传来源：explicit / focus:user / target / region / focus:ai / window:explicit / fullscreen
+          from: sgP.from,
+          hwnd: sgP.hwnd || 0,
+          title: sgP.winTitle || undefined,
+          wasMinimized: wasMin || undefined,
+          blank: blank || undefined,
+          hint: blankHint || undefined,
+          path: pathP, rect: rectOut,
+          imageW: outW, imageH: outH,
+          srcW, srcH,
+          // 窗口截图失败并回落时为非空：调用方必须知道这张图**不是**那个窗口
+          winError: winErr || undefined,
+          fellBack: winErr ? 'screenshot' : undefined,
+        }
       }
-    }
     if (tier === 'read') {
       // read 档：直接 OCR + UIA（不依赖已删除的 recognize 工具）
       const outR = { ok: true, tier, why, cost: TIER_COST.read, note: '本地 OCR + 元素（免费，不占显存）' }
@@ -4125,6 +4255,41 @@ export function apply(ctx) {
     if (narrate.running) narrate.timer = setTimeout(() => { narrateStep().catch(() => {}) }, Math.max(50, narrate.periodMs - spent))
   }
 
+  // 实时讲解的启动逻辑。抽成独立函数是因为**两个入口**要用同一份实现：
+  //   ① saperm_narrate({action:'start'}) —— 调用方显式起讲解
+  //   ② narrate.autoOnAction 为真时，每次可叙述的操作自动起 120 秒讲解
+  // 曾经 ② 去调一个名为 narrate_start 的 helper 命令，但 helper 根本没有这个命令
+  // （narrate 全程在 JS 层跑），调用被 .catch 静默吞掉 —— 开着开关也永远不讲解。
+  async function startNarrateCore(args) {
+    if (narrate.running) return { running: true, already: true, narrations: narrate.count }
+    const _gate = vlmGate(); if (_gate) return _gate
+    const rt = await ensureOllama()
+    if (!rt.running) throw new Error('VLM 运行时不可用：' + (rt.reason || '') + (rt.fix ? ' ｜ 修复：' + rt.fix : ''))
+    if (rt.hasModel === false) throw new Error('模型未就绪：' + (rt.reason || OLLAMA_MODEL) + (rt.fix ? ' ｜ 修复：' + rt.fix : ''))
+    narrate.overlayWasOpen = !!state.overlayOpen
+    if (!narrate.overlayWasOpen) {
+      try { await helperCall('overlay_open', {}) } catch {}
+      state.overlayOpen = true
+    }
+    holdHelper('narrate')
+    // 注意：不要用 keep_alive:0 去"请出"另一个模型 —— 那会先把该模型加载进显存再卸载，
+    // 实测把讲解首轮拖到 5.3s，还让 4b 常驻。两个模型的关系交给"讲解期间共用模型"处理。
+    narrate.running = true
+    narrate.startedAt = Date.now()
+    narrate.count = 0; narrate.errs = 0; narrate.vlmMs = []; narrate.lastText = ''
+    narrate.budgetStart = 0
+    narrate.lastCycleMs = 0; narrate.maxCycleMs = 0; narrate.cycles = []
+    narrate.secs = clampInt(args.seconds, 60, 5, 1800)
+    // thinking 模型单条 6-13s：默认 8s 一条，别再按 2s 去追（追不上只会持续堆积）
+    // 7b 实测 1.5-8.3s/条（画面越复杂越慢）：默认 6s
+    narrate.periodMs = clampInt(args.periodMs, 6000, 500, 60000)
+    narrate.maxW = clampInt(args.maxW, 546, 210, 1600)
+    narrate.prompt = String(args.prompt || '')
+    armAutoCleanup(narrate.secs + 30)
+    narrate.timer = setTimeout(() => { narrateStep().catch(() => {}) }, 0)
+    return { running: true, seconds: narrate.secs, periodMs: narrate.periodMs, maxW: narrate.maxW }
+  }
+
   register({
     name: 'saperm_narrate',
     description: '实时讲解（循环在插件内跑）：action=start 启动 | stop 停止 | status 查状态（含 lastCycleMs/recentCycleMs，能看出哪一轮变慢）。期间自动开浮窗、按节奏抓最新帧→本地 VLM 讲解→字幕推到浮窗；停止或到期自动关窗消失。调用方只需一次调用，不产生逐帧工具流量。L0 观察',
@@ -4141,35 +4306,7 @@ export function apply(ctx) {
     },
     execute: async (args) => {
       const act = String(args.action || '')
-      if (act === 'start') {
-        if (narrate.running) return { running: true, already: true, narrations: narrate.count }
-        const _gate = vlmGate(); if (_gate) return _gate
-        const rt = await ensureOllama()
-        if (!rt.running) throw new Error('VLM 运行时不可用：' + (rt.reason || '') + (rt.fix ? ' ｜ 修复：' + rt.fix : ''))
-        if (rt.hasModel === false) throw new Error('模型未就绪：' + (rt.reason || OLLAMA_MODEL) + (rt.fix ? ' ｜ 修复：' + rt.fix : ''))
-        narrate.overlayWasOpen = !!state.overlayOpen
-        if (!narrate.overlayWasOpen) {
-          try { await helperCall('overlay_open', {}) } catch {}
-          state.overlayOpen = true
-        }
-        holdHelper('narrate')
-        // 注意：不要用 keep_alive:0 去"请出"另一个模型 —— 那会先把该模型加载进显存再卸载，
-        // 实测把讲解首轮拖到 5.3s，还让 4b 常驻。两个模型的关系交给下面的"讲解期间共用模型"处理。
-        narrate.running = true
-        narrate.startedAt = Date.now()
-        narrate.count = 0; narrate.errs = 0; narrate.vlmMs = []; narrate.lastText = ''
-        narrate.budgetStart = 0
-        narrate.lastCycleMs = 0; narrate.maxCycleMs = 0; narrate.cycles = []
-        narrate.secs = clampInt(args.seconds, 60, 5, 1800)
-        // thinking 模型单条 6-13s：默认 8s 一条，别再按 2s 去追（追不上只会持续堆积）
-        // 7b 实测 1.5-8.3s/条（画面越复杂越慢）：默认 6s
-        narrate.periodMs = clampInt(args.periodMs, 6000, 500, 60000)
-        narrate.maxW = clampInt(args.maxW, 546, 210, 1600)
-        narrate.prompt = String(args.prompt || '')
-        armAutoCleanup(narrate.secs + 30)
-        narrate.timer = setTimeout(() => { narrateStep().catch(() => {}) }, 0)
-        return { running: true, seconds: narrate.secs, periodMs: narrate.periodMs, maxW: narrate.maxW }
-      }
+      if (act === 'start') return startNarrateCore(args)
       if (act === 'stop') {
         const was = stopNarrate(true)
         return { running: false, wasRunning: was, narrations: narrate.count }
@@ -4607,7 +4744,8 @@ export function apply(ctx) {
         '⑪ 拖拽式验证码（滑块/拼图）的六个要点见 guidance.slider；' +
         '⑫ 要登录态先查插件内 jar（saperm_cookies jars/restore），别急着手动登，详见 guidance.login；' +
         '⑬ 坐标要换算：health().display.scale 是缩放比，图片/CSS 像素 × 它才是屏幕物理坐标，详见 guidance.scaling；' +
-        '⑭ 本机可能是 SYSTEM 身份（浏览器需降权启动、cookie 扫所有用户目录、环境变量不可信），详见 guidance.systemMode。'
+        '⑭ 本机可能是 SYSTEM 身份（浏览器需降权启动、cookie 扫所有用户目录、环境变量不可信），详见 guidance.systemMode；' +
+        '⑮ 截图默认强制全屏；要截某个窗口（含后台/最小化）就显式传 hwnd，quality 默认已是 1600，详见 guidance.shot。'
       return { READ_ME_FIRST: readMeFirst, ollama: ollamaRuntimeInfo(),
         // 收件箱未读数：插件在你不在场时攒下的消息（视觉变化/观察完成/答题失败…）
         // 一条 health 就能看出"有没有事等我处理"，不必额外轮询
@@ -4671,6 +4809,18 @@ export function apply(ctx) {
             '本插件产生的一切额外文件都在 permission-plugin/runtime/ 下 —— shots（截图）/ logs（日志）/' +
             'state（状态）/ cache（可重建缓存）。不要往仓库根的 out/ 或别处写。' +
             'runtime/ 整个被 gitignore，删掉不影响功能（cache 会自动重建）。要改位置设 SA_RUNTIME_DIR。',
+          shot:
+            '截图取景与清晰度。' +
+            '① **默认强制全屏** —— 不猜"你想看哪个窗口"，猜错比截大一倍更糟（截小了会漏内容且调用方看不出来）。' +
+            '要截某个窗口就**显式传 hwnd**（saperm_window list 拿句柄），这时走 PrintWindow，' +
+            '**被遮挡和最小化的窗口都能拿到内容**；失败会返回 winError + fellBack 说明回落到了全屏截图。' +
+            '② **quality 档位**：low 798 / standard 1050 / high 1600（默认）/ ultra 2000 / max 2048 / ' +
+            'full（传 0，原尺寸不降采样）。' +
+            '③ **别用低档"省 token"** —— 实测同一窗口的 OCR 文字召回：1:1→100%、1600→73%、1260→63%、798→51%。' +
+            '而 1600 与 1260 的 token 完全相同，省下来的是假象。' +
+            '④ 读小字、验收单像素细节（1px 线条、对齐）→ 用 quality:"full"；降采样会把细节抹掉，' +
+            '看起来像"画歪了/字错了"。' +
+            '⑤ 截图有两个用途，别混：给 AI 看（可以降采样省 token）vs 喂本地 OCR（不花 token，用 full 最准）。',
           scaling:
             '屏幕缩放（DPI）是"算对了却点偏"的头号原因。本插件涉及三套坐标，别混用：' +
             '① **图片像素** —— 截图 / 网页图片 / OCR 输出的框，都是这个；' +

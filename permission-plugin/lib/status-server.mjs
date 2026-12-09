@@ -15,6 +15,7 @@ import { createServer } from 'node:http';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 // 复用插件侧的默认值：以前面板自己抄了一份 DEFAULT_CONTROLS，两份会漂（审计项 H2）
 import { DEFAULT_CONTROLS } from './control.mjs';
@@ -80,9 +81,18 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const argOf = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
 const PORT = Number(argOf('--port', process.env.SA_STATUS_PORT || 9333));
-// 与插件侧 STATUS_DIR 保持一致：PACKAGE_ROOT(=permission-plugin) 的上一级 = 仓库根
-// （VIEW_DIR / LOGS_DIR 也在仓库根 out/ 下；曾经这里少一层 '..'，导致面板读的是空目录、显示假数据）
-const DIR = argOf('--dir', join(HERE, '..', '..', 'out', 'status'));
+// 与插件侧 STATUS_DIR 保持一致。正常情况下 index.js spawn 时会显式传 --dir，
+// 这里的默认值只是**独立启动**（手动 `node status-server.mjs`）时的兜底。
+// 兜底也按同一套规则推：用户数据目录优先，老位置（仓库根 out/status）其次。
+function defaultDir() {
+  if (process.env.SA_RUNTIME_DIR) return join(process.env.SA_RUNTIME_DIR, 'state')
+  const userState = join(homedir(), '.dsh', 'screen-attention', 'state')
+  const legacyState = join(HERE, '..', '..', 'out', 'status')
+  try { if (existsSync(userState)) return userState } catch {}
+  try { if (existsSync(legacyState)) return legacyState } catch {}
+  return userState
+}
+const DIR = argOf('--dir', defaultDir());
 const NO_OPEN = argv.includes('--no-open');
 // 端口候选：9224 曾撞上 Windows 保留段（9211-9310 → EACCES），所以默认 9333 并自动顺延。
 // 查保留段：netsh int ipv4 show excludedportrange protocol=tcp
