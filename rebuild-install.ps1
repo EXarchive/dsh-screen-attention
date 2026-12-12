@@ -59,26 +59,23 @@ if (-not $nodeName -or -not $nodeVer) { throw "failed to read package.json via n
 $pkgName = $nodeName
 $oldVer = $nodeVer
 if ($Bump -ne 'none') {
-  $parts = $oldVer.Split('.')
-  $maj = [int]$parts[0]; $min = [int]$parts[1]
-  $pat = [int]($parts[2] -replace '[^0-9].*$', '')
-  switch ($Bump) {
-    'patch' { $pat++ }
-    'minor' { $min++; $pat = 0 }
-    'major' { $maj++; $min = 0; $pat = 0 }
-  }
-  $newVer = "$maj.$min.$pat"
-  $env:SA_NEWVER = $newVer
-  $env:SA_OLDVER = $oldVer
-  $env:SA_PKGJSON = $pkgJsonJs
+  # Use `npm version` rather than hand-rolled string replacement:
+  # the previous node -e approach reported success while silently not matching
+  # (PowerShell mangles the escaped quotes), so the version stayed the same and
+  # the following pack step looked for a tarball with the wrong name.
+  Push-Location $pluginDir
   $prevEap = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
-  & node -e "const fs=require('fs'),p=process.env.SA_PKGJSON;let s=fs.readFileSync(p,'utf8');s=s.replace(new RegExp('`"version`":\\s*`"'+process.env.SA_OLDVER.replace(/\./g,'\\.')+'`"'),'`"version`": `"'+process.env.SA_NEWVER+'`"');fs.writeFileSync(p,s,'utf8')" 2>$null
+  $bumpOut = & npm version $Bump --no-git-tag-version --allow-same-version 2>&1
   $bumpCode = $LASTEXITCODE
   $ErrorActionPreference = $prevEap
-  if ($bumpCode -ne 0) { throw 'version bump failed' }
-  Write-Host "      $oldVer -> $newVer"
-  $ver = $newVer
+  Pop-Location
+  if ($bumpCode -ne 0) { throw "npm version failed: $($bumpOut -join ' ')" }
+  # read it back instead of trusting our own arithmetic
+  $verNow = & node -p "require('$pkgJsonJs').version"
+  $ver = if ($verNow) { ($verNow | Select-Object -Last 1).Trim() } else { '' }
+  if (-not $ver -or $ver -eq $oldVer) { throw "version did not change (still $oldVer)" }
+  Write-Host "      $oldVer -> $ver"
 } else {
   Write-Host "      keep $oldVer"
   $ver = $oldVer
@@ -153,8 +150,11 @@ if ($hasExam) { Write-Host '      WARNING: local-exam present in installed dir' 
 
 # ---------------- 7. helper presence ----------------
 Step 7 'helper availability'
+# LOCALAPPDATA first: that is where the npm-installed plugin looks, and it is the only
+# location that works -- ~/.dsh carries an inherited `Everyone Deny DeleteSubdirectoriesAndFiles`
+# rule which breaks the helper's temp-JPEG round trip.
 $helperCandidates = @(
-  (Join-Path $env:USERPROFILE '.dsh\screen-attention\helper\bin\Release\net10.0-windows10.0.26100.0\SaHelper.exe'),
+  (Join-Path $env:LOCALAPPDATA 'sa-screen-attention\helper\bin\Release\net10.0-windows10.0.26100.0\SaHelper.exe'),
   (Join-Path $root 'helper\bin\Release\net10.0-windows10.0.26100.0\SaHelper.exe')
 )
 $found = $helperCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -162,7 +162,7 @@ if ($found) {
   Write-Host "      ok: $found"
 } else {
   Write-Host '      WARNING: SaHelper.exe not found in either location.' -ForegroundColor Yellow
-  Write-Host '               run setup.ps1 first (it builds helper and copies to user data dir)'
+  Write-Host '               run setup.ps1 first (it builds helper and copies to LOCALAPPDATA)'
 }
 
 if (-not $KeepTarball) {

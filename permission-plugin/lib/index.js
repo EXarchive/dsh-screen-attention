@@ -32,24 +32,50 @@ export const name = 'dsh-screen-attention-perm'
 export const inject = ['tools', 'agents']
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-// helper 可执行文件的查找顺序（第一个存在的胜出）：
+// helper 可执行文件的查找位置（选**修改时间最新**的那个）：
 //   ① SA_HELPER_EXE 环境变量（显式指定，最高优先级）
-//   ② PACKAGE_ROOT/../helper/bin/...  —— **源码/git clone 布局**（setup.ps1 在仓库根 build 到 helper/bin）
-//   ③ ~/.dsh/screen-attention/helper/bin/... —— **npm/tarball 安装布局**
-//      从 npm 装时，插件在 node_modules/<name>/ 下，② 会指向 node_modules/helper（不存在），
-//      所以必须有 ③：用户数据目录里的 helper 由 setup.ps1（或用户手动）放到那里。
-//   ④ 兜底返回 ② 的路径（让报错信息里能看到期望位置）
+//   ② %LOCALAPPDATA%\sa-screen-attention\helper\...  ← **推荐的安装位置**
+//   ③ 源码布局 PACKAGE_ROOT/../helper/bin/...       ← git clone / 开发机
+//   ④ ~/.dsh/screen-attention/helper/...            ← 历史位置，仅作兜底
+//
+// ⚠️ 为什么 helper 不能放 ~/.dsh 下：
+//    DSH 给 ~/.dsh 挂了一条 `Everyone: Deny DeleteSubdirectoriesAndFiles`（防误删），
+//    子目录**继承**这条规则。helper 的截图实现是「GDI+ 存临时 JPEG → 读回 → 删掉」，
+//    删不掉就让 saveHr=7 / dirWritable=False，报「jpeg encode failed」。
+//    实测：同一个 exe 二进制（哈希相同）
+//      放 %TEMP% / 用户主目录 / 源码目录 → 成功
+//      放 ~/.dsh/screen-attention/helper → 必失败
+//    换成 %LOCALAPPDATA% 后恢复。这个现象极难从报错看出来（它说"目录不可写"，
+//    而那个目录其实是可写的 —— 不可写的是"删除"）。
+//
+// ⚠️ 为什么按 mtime 选最新而不是按顺序取第一个：
+//    开发机上有两三份 helper，按固定顺序取会拿到旧的那份，症状更误导：
+//    插件加载正常、工具都在，只有截图失败。
 const HELPER_SEARCH = [
+  process.env.LOCALAPPDATA
+    ? join(process.env.LOCALAPPDATA, 'sa-screen-attention', 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe')
+    : null,
+  process.env.LOCALAPPDATA
+    ? join(process.env.LOCALAPPDATA, 'sa-screen-attention', 'helper', 'bin', 'Release', 'net9.0-windows10.0.19041.0', 'SaHelper.exe')
+    : null,
   join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe'),
   join(PACKAGE_ROOT, '..', 'helper', 'bin', 'Release', 'net9.0-windows10.0.19041.0', 'SaHelper.exe'),
   join(homedir(), '.dsh', 'screen-attention', 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe'),
-  join(homedir(), '.dsh', 'screen-attention', 'helper', 'bin', 'Release', 'net9.0-windows10.0.19041.0', 'SaHelper.exe'),
   join(PACKAGE_ROOT, 'helper', 'bin', 'Release', 'net10.0-windows10.0.26100.0', 'SaHelper.exe'),
-]
-const HELPER_EXE =
-  process.env.SA_HELPER_EXE ||
-  HELPER_SEARCH.find((p) => { try { return existsSync(p) } catch { return false } }) ||
-  HELPER_SEARCH[0]
+].filter(Boolean)
+const HELPER_EXE = (() => {
+  if (process.env.SA_HELPER_EXE) return process.env.SA_HELPER_EXE
+  let best = null
+  let bestMtime = -1
+  for (const p of HELPER_SEARCH) {
+    try {
+      if (!existsSync(p)) continue
+      const m = statSync(p).mtimeMs
+      if (m > bestMtime) { bestMtime = m; best = p }
+    } catch {}
+  }
+  return best || HELPER_SEARCH[0]
+})()
 
 const L2_TOOLS = ['saperm_press', 'saperm_click', 'saperm_scroll', 'saperm_type', 'saperm_hotkey', 'saperm_clipboard', 'saperm_activate', 'saperm_excel', 'saperm_fill', 'saperm_act', 'saperm_say', 'saperm_overlay', 'saperm_topmost', 'saperm_hid', 'saperm_stroke', 'saperm_invoke']
 const L3_TOOLS = ['saperm_drag', 'saperm_doubleclick']

@@ -67,11 +67,18 @@ if ($SkipBuild) {
   if (-not $exe) { throw 'SaHelper.exe not found after build' }
   Write-Host "      ok: $($exe.FullName)"
 
-  # Also copy into the user data dir: an npm/tarball-installed plugin is NOT in the
-  # repo layout, so it only finds the helper under ~/.dsh/screen-attention/helper/bin/...
-  # Keeping both locations means git-clone and npm-install layouts both work.
-  $userHelper = Join-Path $env:USERPROFILE '.dsh\screen-attention\helper\bin\Release'
-  Write-Host "      copying helper to user data dir: $userHelper"
+  # Also copy into LOCALAPPDATA: an npm/tarball-installed plugin is NOT in the repo layout,
+  # so it only finds the helper under %LOCALAPPDATA%\sa-screen-attention\helper\bin\...
+  #
+  # WARNING: do NOT copy it under ~/.dsh. DSH puts an
+  # `Everyone: Deny DeleteSubdirectoriesAndFiles` rule on ~/.dsh (to prevent accidental
+  # deletion) and subdirectories INHERIT it. The helper's screenshot path saves a temp
+  # JPEG with GDI+, reads it back, then deletes it -- the delete is denied, so it fails
+  # with "jpeg encode failed st=0 hr=0 saveHr=7 dirWritable=False" even though the
+  # directory itself is perfectly writable. Same binary, different location:
+  # %TEMP% / user home / repo -> works; ~/.dsh/... -> always fails.
+  $userHelper = Join-Path $env:LOCALAPPDATA 'sa-screen-attention\helper\bin\Release'
+  Write-Host "      copying helper to LOCALAPPDATA: $userHelper"
   New-Item -ItemType Directory -Force -Path $userHelper | Out-Null
   $builtVer = Split-Path $exe.DirectoryName -Leaf   # e.g. net10.0-windows10.0.26100.0
   $userVerDir = Join-Path $userHelper $builtVer
@@ -80,7 +87,7 @@ if ($SkipBuild) {
   if (Test-Path (Join-Path $userVerDir 'SaHelper.exe')) {
     Write-Host "      ok: $userVerDir"
   } else {
-    Write-Host '      WARNING: copy to user data dir failed; npm-installed plugin may not find helper'
+    Write-Host '      WARNING: copy to LOCALAPPDATA failed; npm-installed plugin may not find helper'
   }
 }
 
