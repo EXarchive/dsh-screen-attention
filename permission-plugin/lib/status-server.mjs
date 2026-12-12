@@ -537,6 +537,41 @@ const server = createServer((req, res) => {
         return json(500, { ok: false, error: String(e.message || e) });
       }
     }
+    // 导出整份控制配置。用途：换机器、备份、把一套调好的参数带给别人。
+    // 带 kind/version 是为了将来配置结构变了能识别旧文件，而不是硬套进去把面板搞崩。
+    if (url.pathname === '/api/control/export') {
+      try {
+        const cur = readControl();
+        return json(200, {
+          ok: true,
+          kind: 'dsh-screen-attention/control',
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          control: cur,
+        });
+      } catch (e) { return json(500, { ok: false, error: String(e.message || e) }); }
+    }
+    // 导入控制配置。默认 **merge**（只覆盖给出的键，保留本机其它设置）；
+    // 传 replace:true 或 ?replace=1 才是整份替换（换机器时用）。
+    if (url.pathname === '/api/control/import' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (ch) => { body += ch; if (body.length > 256 * 1024) req.destroy(); });
+      req.on('end', () => {
+        let parsed;
+        try { parsed = body ? JSON.parse(body) : {}; } catch { return json(400, { ok: false, error: 'bad-json' }); }
+        // 接受三种形状：export 原样（带 control 包裹）、{ control: {...} }、直接一个对象
+        const patch = (parsed && parsed.control && typeof parsed.control === 'object') ? parsed.control : parsed;
+        if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+          return json(400, { ok: false, error: '需要 { control: {...} } 或直接一个对象' });
+        }
+        const replace = parsed.replace === true || url.searchParams.get('replace') === '1';
+        try {
+          const written = writeControl(patch, { replace });
+          return json(200, { ok: true, mode: replace ? 'replace' : 'merge', control: written });
+        } catch (e) { return json(500, { ok: false, error: String(e.message || e) }); }
+      });
+      return;
+    }
     if (url.pathname === '/api/ping') return json(200, { ok: true, dir: DIR, at: new Date().toISOString() });
     // 控制项 schema + 当前值：浏览器半身（lib/client.js）靠它渲染表单，
     // 两边不各抄一份定义（抄了必然漂，审计 H2 就是查这个）。

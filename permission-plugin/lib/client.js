@@ -325,7 +325,58 @@ window.__ModuleLoader__.load({
           .finally(() => setBusy(false))
       }
 
-      const values = (schema && schema.values) || {}
+      // 导出当前控制项成 JSON 文件。用途：换机器、备份、把一套调好的参数带给别人。
+  // 用 Blob + a.download 而不是让服务端返 Content-Disposition —— 面板是同源页面，
+  // 走前端下载能省一次服务端特判，也让"导出的是我刚才在界面上看到的这份"更直观。
+  const exportControl = () => {
+    setBusy(true)
+    api("/api/control/export")
+      .then((r) => {
+        if (!r || r.ok === false) { setErr(JSON.stringify(r)); return }
+        const blob = new Blob([JSON.stringify(r, null, 2)], { type: "application/json" })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement("a")
+        a.href = url
+        const ts = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")
+        a.download = "saperm-control-" + ts + ".json"
+        document.body.appendChild(a)
+        a.click()
+        document.body.removeChild(a)
+        setTimeout(() => URL.revokeObjectURL(url), 3000)
+      })
+      .catch((e) => setErr(String((e && e.message) || e)))
+      .finally(() => setBusy(false))
+  }
+
+  // 导入 JSON 文件。默认 **merge**（只覆盖文件里给出的键，本机其它设置不动），
+  // 换机器时想整份替换就走接口的 ?replace=1（界面上不暴露，免得误点把配置削掉一半）。
+  const importControl = () => {
+    const inp = document.createElement("input")
+    inp.type = "file"
+    inp.accept = ".json,application/json"
+    inp.onchange = () => {
+      const f = inp.files && inp.files[0]
+      if (!f) return
+      const rd = new FileReader()
+      rd.onload = () => {
+        let parsed
+        try { parsed = JSON.parse(String(rd.result)) } catch { setErr("文件不是合法 JSON"); return }
+        const patch = (parsed && parsed.control) ? parsed.control : parsed
+        if (!patch || typeof patch !== "object" || Array.isArray(patch)) { setErr("文件里没有可导入的配置对象"); return }
+        const n = Object.keys(patch).length
+        if (typeof window !== "undefined" && !window.confirm("导入这份配置？会覆盖 " + n + " 个顶层设置，其余保持不变")) return
+        setBusy(true)
+        api("/api/control/import", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(parsed) })
+          .then((r) => { if (r && r.ok === false) setErr(JSON.stringify(r)); else load() })
+          .catch((e) => setErr(String((e && e.message) || e)))
+          .finally(() => setBusy(false))
+      }
+      rd.readAsText(f)
+    }
+    inp.click()
+  }
+
+  const values = (schema && schema.values) || {}
       const guard = (state && state.guard) || {}
       const helper = (state && state.helper) || {}
       const recent = (state && state.recent) || []
@@ -487,6 +538,8 @@ window.__ModuleLoader__.load({
           ),
           h("div", { className: "sa-actions" },
             h("span", { className: "sa-live" }, h("i"), h("span", null, "live")),
+            h("button", { className: "sa-refresh", onClick: exportControl, disabled: busy, title: "把当前所有控制项导出成 JSON 文件（换机器 / 备份 / 分享一套调好的参数）" }, "导出"),
+            h("button", { className: "sa-refresh", onClick: importControl, disabled: busy, title: "从 JSON 文件导入控制项：默认只覆盖文件里给出的键，不动本机其它设置" }, "导入"),
             h("button", { className: "sa-refresh", onClick: resetAll, disabled: busy, title: "所有控制项恢复到默认值" }, "恢复默认"),
             h("button", { className: "sa-refresh", onClick: load, disabled: busy }, "刷新"),
           ),
