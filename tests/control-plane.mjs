@@ -56,9 +56,14 @@ const ctx = {
   get: () => undefined, log() {}, warn() {},
 };
 
-// 让插件用测试目录：STATUS_DIR 是模块常量，这里通过环境变量无法改；
-// 所以直接用插件的真实目录（与面板同一个，仓库根 out/status），只是把 control.json 写进去再验证行为。
-const REAL = 'C:\\Users\\Administrator\\PycharmProjects\\dsh-screen-attention\\out\\status';
+// 让测试和插件指向**同一个** control.json。
+// 以前这里写死 out/status，注释还说"STATUS_DIR 是模块常量，环境变量改不了" ——
+// 那是 STATUS_DIR 独立于 RUNTIME_DIR 时的情况。现在 STATUS_DIR = RUNTIME_DIR/state，
+// 而 RUNTIME_DIR 认 SA_RUNTIME_DIR，所以只要 runner 传了这个变量（或本文件自己设），
+// 两边天然是同一个目录。
+const REAL = process.env.SA_RUNTIME_DIR
+  ? join(process.env.SA_RUNTIME_DIR, 'state')
+  : 'C:\\Users\\Administrator\\PycharmProjects\\dsh-screen-attention\\permission-plugin\\runtime\\state';
 mkdirSync(REAL, { recursive: true });
 const realCtl = createControl({ dir: REAL });
 const backup = (() => { try { return readFileSync(join(REAL, 'control.json'), 'utf8'); } catch { return null; } })();

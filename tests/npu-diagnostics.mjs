@@ -22,7 +22,7 @@ const chk = (name, cond, extra) => {
   else { fail++; console.log('  ✗ ' + name + (extra ? '  ' + extra : '')) }
 }
 
-const { call } = await import('../permission-plugin/lib/exam/core/input/helper.mjs')
+const { call } = await import('../permission-plugin/local-exam/core/input/helper.mjs')
 
 // ---- 0) 先确保熔断态（否则 onnx_session_test 可能真的去碰 NPU 然后崩）----
 const markerDir = join(tmpdir(), 'sahelper-npu')

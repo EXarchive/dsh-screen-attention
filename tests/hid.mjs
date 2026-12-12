@@ -15,7 +15,7 @@
  *   4 滚轮：超范围参数不报错（内部按 ≤120 分批），且不把光标乱移
  *   5 dispose 后 ready=false
  */
-import { call as helperCall } from '../permission-plugin/lib/exam/core/input/helper.mjs';
+import { call as helperCall } from '../permission-plugin/local-exam/core/input/helper.mjs';
 
 const say = (o) => console.log(JSON.stringify(o));
 let ok = true;

@@ -99,7 +99,9 @@ const note = (id, sev, title, detail, fix) => problems.push({ id, sev, title, de
 {
   // 两边都必须是 null（NaN→0 是"造数据"，null 才是"没有值"）
   const screenNull = /if \(typeof v === 'number'\) return Number\.isFinite\(v\) \? v : null/.test(idx);
-  const examNull = /if \(t === 'number'\) return Number\.isFinite\(v\) \? v : null/.test(read(join(LIB, 'exam', 'tools.js')));
+  // 做题模块在 local-exam/（不在 lib/，也不进 npm 包）；文件不存在时跳过这项，不误报
+  const examSrc = read(join(LIB, '..', 'local-exam', 'tools.js'));
+  const examNull = examSrc ? /if \(t === 'number'\) return Number\.isFinite\(v\) \? v : null/.test(examSrc) : true;
   const ok = screenNull && examNull;
   note('H4', ok ? 'ok' : 'warn', '返回值净化语义一致',
     `screen: NaN→${screenNull ? 'null' : '非 null'} ｜ exam: NaN→${examNull ? 'null' : '非 null'}`,
@@ -120,7 +122,12 @@ const note = (id, sev, title, detail, fix) => problems.push({ id, sev, title, de
 // ── H6 死导出 ───────────────────────────────────────────────────────
 {
   const libFiles = walk(LIB);
-  const allSrc = libFiles.map(read).join('\n') + walk(TESTS).map(read).join('\n') + walk(join(ROOT, 'scripts')).map(read).join('\n');
+  // 扫描范围必须含 local-exam：lib 里 export 的东西可能只被它使用，
+  // 不含就会把"只被做题模块用到"的导出误判成死代码。
+  const examDir = join(LIB, '..', 'local-exam');
+  let examSrc = '';
+  try { examSrc = walk(examDir).map(read).join('\n'); } catch {}
+  const allSrc = libFiles.map(read).join('\n') + examSrc + walk(TESTS).map(read).join('\n') + walk(join(ROOT, 'scripts')).map(read).join('\n');
   const dead = [];
   for (const f of libFiles) {
     const t = read(f);

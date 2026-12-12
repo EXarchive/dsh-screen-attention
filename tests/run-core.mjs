@@ -16,6 +16,7 @@
 import { execFileSync } from 'node:child_process'
 import { readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -55,6 +56,10 @@ const CORE = [
 //   manual-app  ：要 Excel 之类的外部应用
 //   internal    ：内部探针脚本，不是回归
 const MANUAL = new Set([
+  // hid 会注入**真实的**键盘/鼠标事件。用户正在操作电脑时，插件的"前台保护"
+  // 会主动让位（返回 USER_ACTIVE），测试必然失败 —— 这不是缺陷，是设计。
+  // 要验就在人不碰电脑时单独跑：node tests/hid.mjs
+  'hid',
   'prod-readiness',
   'bilibili-jar-verify',
   'bilibili-login',
@@ -76,8 +81,16 @@ const MANUAL = new Set([
 //   state-drift-test 23.3s  browser-hardening 19.8s  hid 8.5s  fusion-smoke 0.6s
 // 统一 20 秒会把前几个判成 TIMEOUT —— 它们不是慢，是本来就该那么久。
 // 所以给"确实慢"的项单独预算，其余用默认。
+// 不隔离运行时目录的例外：stream-test 有 5 项检查要读**真实**的
+// runtime/logs 历史与截图（验证"流写盘 + 回放"），给它空目录反而会静默跳过。
+// 它只读不写 control.json，所以不受 DSH 常驻实例干扰。
+const NO_ISOLATE = new Set(['stream-test', 'state-drift-test'])
+
 const SLOW = {
   'shared-buffer-smoke': 120,
+  // control-plane 要逐项验"关掉某个开关后行为对不对"，其中几项要等 VLM/注入的
+  // 真实超时窗口走完。单独跑实测 52 秒，20 秒预算必超。
+  'control-plane': 90,
   'prod-readiness': 60,
   'state-drift-test': 45,
   'browser-hardening': 45,
@@ -150,6 +163,14 @@ for (const name of list) {
       killSignal: 'SIGKILL', // 强杀，不给它自己收尾的机会（用户要求：超时就中断）
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      // 每个测试给一个**自己的**运行时目录：插件的 STATUS_DIR 已经改成 RUNTIME_DIR/state，
+      // 而 RUNTIME_DIR 可能是用户数据目录，也可能是源码目录 —— 都不该让测试去写。
+      // 更重要的是：DSH 常驻时它自己的插件实例正在写同一个 control.json/state.json，
+      // 两边互相覆盖会让测试看到"写了没生效"（曾一次性造成 7 个测试失败）。
+      env: {
+        ...process.env,
+        ...(NO_ISOLATE.has(name) ? {} : { SA_RUNTIME_DIR: join(tmpdir(), 'sa-test-' + name + '-' + process.pid) }),
+      },
     })
     tail = out.trim().split('\n').filter(Boolean).slice(-1)[0] || ''
   } catch (e) {

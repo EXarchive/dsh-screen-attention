@@ -158,9 +158,5 @@ export function summarizeArgs(args) {
   return out;
 }
 
-/** 读快照（面板/CLI 用） */
-export function readState(dir) {
-  const file = join(dir, 'state.json');
-  if (!existsSync(file)) return null;
-  try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
-}
+// 注：以前这里有个 readState(dir)，已经删掉 —— 面板侧用的是自己的
+// readJson(stateFile, null)（更通用，能读任意 JSON 并给默认值），没人 import 这个。

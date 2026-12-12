@@ -7,11 +7,16 @@ import { spawn } from 'node:child_process';
 import { createBus } from '../permission-plugin/lib/status-bus.mjs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN = join(HERE, '..', 'permission-plugin');
-const DIR = join(PLUGIN, 'out', 'status');
-const WANT_PORT = 9333;   // 9224 落在 Windows 保留段 9211-9310（EACCES），别用
+// 必须用自己的临时目录和随机端口：DSH 常驻时它自己的 status-server 会一直占着
+// 9333 和 permission-plugin/out/status。不隔离的话测试会 ping 到那个实例、复用它，
+// 读到的 state 是别人的（曾经表现为 /api/state 返回 total=0 的假失败）。
+const DIR = join(tmpdir(), 'sa-status-panel-test-' + process.pid + '-' + Date.now());
+// 9224 落在 Windows 保留段 9211-9310（EACCES）；9400+ 是安全区，再随机散开避免撞车
+const WANT_PORT = 9400 + Math.floor(Math.random() * 80);
 const say = (o) => console.log(JSON.stringify(o));
 let ok = true;
 const chk = (n, c, e = '') => { console.log((c ? '  ✓ ' : '  ✗ ') + n + (e ? '  ' + e : '')); if (!c) ok = false; };

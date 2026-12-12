@@ -13,7 +13,7 @@
  *   4 不存在的目标 → ok:false + 可行动 hint
  *   5 锚点只记策略，不记坐标
  */
-import { call as helperCall } from '../permission-plugin/lib/exam/core/input/helper.mjs';
+import { call as helperCall } from '../permission-plugin/local-exam/core/input/helper.mjs';
 import { apply } from '../permission-plugin/lib/index.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';

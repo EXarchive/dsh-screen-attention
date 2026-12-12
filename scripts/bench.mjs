@@ -1,7 +1,7 @@
 // 性能基准：常用操作在 cpu / gpu 两种设备下的耗时。
 // 每个操作跑 N 次取中位数（首轮单独标注，因为含冷启动）。
 // 只读 + 本地计算，不改任何配置。
-import { call } from '../permission-plugin/lib/exam/core/input/helper.mjs'
+import { call } from '../permission-plugin/local-exam/core/input/helper.mjs'
 
 const N = Number(process.argv[2] || 3)
 const mode = process.argv[3] || 'gpu'

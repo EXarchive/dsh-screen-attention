@@ -28,7 +28,7 @@ console.log(ps(`(Get-CimInstance Win32_VideoController | Measure-Object).Count`)
 
 console.log('')
 console.log('=== 4) onnxruntime 当前可用 EP ===')
-const ort = await import('../permission-plugin/lib/exam/core/input/helper.mjs')
+const ort = await import('../permission-plugin/local-exam/core/input/helper.mjs')
 try {
   const p = await ort.call('profile', {}, 30000)
   const env = (p && p.env) || {}

@@ -3058,6 +3058,10 @@ export function apply(ctx) {
         ok: true, action: 'get',
         current: cur,
         freshFromUser: !!uf,
+        // 把落盘位置也报出来：测试和外部工具需要"往文件里改 ts"来模拟过期，
+        // 它们猜路径就会写错文件（踩过：测试写 out/status，插件读 runtime/state，
+        // 改了没人看的那份，看起来像"60 秒过期逻辑失效"）。
+        file: focusStore.file,
         autoUsedByObservers: uf ? 'focus:user（60s 内有效，观察类工具会优先用它）' : (cur && cur.source === 'ai' ? 'focus:ai（30s 内有效，会被复用以免全屏重扫）' : '无（观察类工具会走 target/region/全屏）'),
       }
     },
@@ -4699,11 +4703,11 @@ export function apply(ctx) {
     execute: async (args) => {
       const action = String(args.action || 'take').toLowerCase()
       if (!inboxStore) return { ok: false, error: 'inbox-unavailable', hint: '收件箱初始化失败（见插件启动日志）' }
-      if (action === 'count') return { ok: true, unread: inboxStore.unread() }
-      if (action === 'clear') { inboxStore.clear(); return { ok: true, cleared: true, unread: 0 } }
+      if (action === 'count') return { ok: true, unread: inboxStore.unread(), file: inboxStore.file }
+      if (action === 'clear') { inboxStore.clear(); return { ok: true, cleared: true, unread: 0, file: inboxStore.file } }
       if (action === 'peek') {
         const r = inboxStore.peek({ limit: clampInt(args.limit, 20, 1, 200) })
-        return { ok: true, action: 'peek', unread: r.unread, count: r.items.length, items: r.items }
+        return { ok: true, action: 'peek', unread: r.unread, count: r.items.length, items: r.items, file: inboxStore.file }
       }
       const r = inboxStore.take({ limit: clampInt(args.limit, 50, 1, 200) })
       return {

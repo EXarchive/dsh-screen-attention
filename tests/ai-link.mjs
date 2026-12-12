@@ -8,22 +8,32 @@
  *   4 关掉注入（control.inject.enabled=false）：不打扰 AI，但消息仍进收件箱
  *   5 去重键：同 dedupeKey 的旧条目被顶掉，不会堆一屏
  */
-import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
-import { createControl } from '../permission-plugin/lib/control.mjs';
-import { createInbox } from '../permission-plugin/lib/inbox.mjs';
-import { apply } from '../permission-plugin/lib/index.js';
+import { tmpdir } from 'node:os';
 
-const REAL = 'C:\\Users\\Administrator\\PycharmProjects\\dsh-screen-attention\\out\\status';
+// ── 完全隔离：插件和测试都用同一个临时运行目录 ────────────────────────────
+// 为什么不用 out/status：STATUS_DIR 现在是 RUNTIME_DIR/state，RUNTIME_DIR 可能是
+// 用户数据目录也可能是源码目录。硬编码任何一个都会"测到没人读的那份文件"，
+// 表现为"消息丢了 / 写入不生效"，其实是路径不一致（focus-link 和 controls-roundtrip
+// 都被这个坑住过）。
+// 设了 SA_RUNTIME_DIR 之后，插件写 <tmp>/state/*，测试读同一处，且完全不碰真实配置。
+const TMP_RUNTIME = mkdtempSync(join(tmpdir(), 'sa-ai-link-'));
+process.env.SA_RUNTIME_DIR = TMP_RUNTIME;
+const REAL = join(TMP_RUNTIME, 'state');
 mkdirSync(REAL, { recursive: true });
-const backupCtl = (() => { try { return readFileSync(join(REAL, 'control.json'), 'utf8'); } catch { return null; } })();
+
+// 必须在设完环境变量之后再加载插件：RUNTIME_DIR / STATUS_DIR 是模块级常量，import 时就求值了
+const { createControl } = await import('../permission-plugin/lib/control.mjs');
+const { createInbox } = await import('../permission-plugin/lib/inbox.mjs');
+const { apply } = await import('../permission-plugin/lib/index.js');
+
 const say = (o) => console.log(JSON.stringify(o));
 let ok = true;
 const chk = (n, c, e = '') => { console.log((c ? '  ✓ ' : '  ✗ ') + n + (e ? '  ' + e : '')); if (!c) ok = false; };
 
-// 用独立的 inbox 实例验证语义（不污染真实收件箱），同时用真实插件验证 inject 行为
+// 用独立的 inbox 实例验证语义（不污染插件真正的收件箱）
 const TEST_DIR = join(REAL, 'inbox-test');
-rmSync(TEST_DIR, { recursive: true, force: true });
 mkdirSync(TEST_DIR, { recursive: true });
 
 // ── 1) inbox 本体语义 ────────────────────────────────────────────────
@@ -125,11 +135,9 @@ chk('take 返回带 hint 与结构', typeof took.hint === 'string' && Array.isAr
 const cnt = await tools.get('saperm_inbox').execute({ action: 'count' });
 chk('count 报 0（已清空）', cnt.unread === 0, 'unread=' + cnt.unread);
 
-// 还原
-if (backupCtl == null) rmSync(join(REAL, 'control.json'), { force: true });
-else writeFileSync(join(REAL, 'control.json'), backupCtl, 'utf8');
+// 收尾：整个运行目录都是本次测试自己建的临时目录，直接删掉即可（不涉及真实配置）
 realInbox.clear();
-rmSync(TEST_DIR, { recursive: true, force: true });
+try { rmSync(TMP_RUNTIME, { recursive: true, force: true }); } catch {}
 
 console.log(ok ? '\nRESULT: PASS' : '\nRESULT: FAIL');
 process.exit(ok ? 0 : 1);

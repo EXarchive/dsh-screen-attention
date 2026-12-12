@@ -8,14 +8,17 @@
  *   4 saperm_focus get/history/clear 可读可清；set 带 source
  */
 import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { apply } from '../permission-plugin/lib/index.js';
 import { createControl } from '../permission-plugin/lib/control.mjs';
 
-const REAL = 'C:\\Users\\Administrator\\PycharmProjects\\dsh-screen-attention\\out\\status';
-mkdirSync(REAL, { recursive: true });
-const FOCUS = join(REAL, 'focus.json');
-const backup = existsSync(FOCUS) ? readFileSync(FOCUS, 'utf8') : null;
+// ⚠️ 这两个**必须问插件要**，不能硬编码。
+// 插件的 STATUS_DIR 是 RUNTIME_DIR/state（RUNTIME_DIR 又可能是用户数据目录或源码目录），
+// 硬编码成 out/status 的结果是：测试改了"没人读的那份 focus.json"，
+// 于是"ts 调老 61 秒应该失效"看起来像功能坏了，其实改错了文件。踩过一次。
+let REAL = null;
+let FOCUS = null;
+let backup = null;
 const say = (o) => console.log(JSON.stringify(o));
 let ok = true;
 const chk = (n, c, e = '') => { console.log((c ? '  ✓ ' : '  ✗ ') + n + (e ? '  ' + e : '')); if (!c) ok = false; };
@@ -31,6 +34,17 @@ const ctx = {
 apply(ctx);
 chk('saperm_focus（焦点流）已注册', tools.has('saperm_focus'));
 chk('旧工具已改名 saperm_activate', tools.has('saperm_activate') && !tools.has('saperm_focus_old'));
+
+// 解析真实落盘位置（插件 get 返回 file 字段）
+{
+  const probe = await tools.get('saperm_focus').execute({ action: 'get' });
+  FOCUS = probe && probe.file ? probe.file : null;
+  REAL = FOCUS ? dirname(FOCUS) : join('C:\\Users\\Administrator\\PycharmProjects\\dsh-screen-attention', 'permission-plugin', 'runtime', 'state');
+  FOCUS = FOCUS || join(REAL, 'focus.json');
+  mkdirSync(REAL, { recursive: true });
+  backup = existsSync(FOCUS) ? readFileSync(FOCUS, 'utf8') : null;
+  console.log('焦点文件: ' + FOCUS);
+}
 
 // 关掉浮窗，避免测试期间弹窗干扰
 const ctl = createControl({ dir: REAL });
