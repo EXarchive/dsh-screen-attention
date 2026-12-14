@@ -156,6 +156,11 @@ for (const name of list) {
   const budget = argTimeout ? TIMEOUT_MS : (SLOW[name] ? SLOW[name] * 1000 : TIMEOUT_MS)
   let state = 'ok'
   let tail = ''
+  // ── 双重判断 ──────────────────────────────────────────────────────
+  // exit 0 ≠ 通过。有些测试把 `RESULT: FAIL ...` 打在 stdout 却 `process.exit(0)`
+  // （state-drift-test 和 thread-gen-test 以前就是这样，runner 把 FAIL 记成了 ok）。
+  // 所以除了退出码，还要再看一眼输出里的 RESULT 行 —— 两样都得过才算过。
+  let outText = ''
   try {
     const out = execFileSync(process.execPath, [file], {
       encoding: 'utf8',
@@ -172,15 +177,22 @@ for (const name of list) {
         ...(NO_ISOLATE.has(name) ? {} : { SA_RUNTIME_DIR: join(tmpdir(), 'sa-test-' + name + '-' + process.pid) }),
       },
     })
-    tail = out.trim().split('\n').filter(Boolean).slice(-1)[0] || ''
+    outText = String(out || '')
+    tail = outText.trim().split('\n').filter(Boolean).slice(-1)[0] || ''
+    if (/\bRESULT:\s*FAIL\b/.test(outText)) {
+      // 退出码说 ok，但输出说 FAIL —— 信输出，并标出来，方便找到那个测试
+      state = 'FAIL'
+      const why = (outText.match(/RESULT:\s*FAIL[^\n]*/) || [''])[0].slice(0, 120)
+      tail = (tail ? tail + '  |  ' : '') + 'exit=0 但输出 ' + why
+    }
   } catch (e) {
+    outText = String((e.stdout || '') + (e.stderr || ''))
     const killed = e.killed === true || e.signal === 'SIGKILL' || /ETIMEDOUT|timed? ?out/i.test(String(e.message || ''))
     if (killed) {
       state = 'TIMEOUT'
     } else {
       state = 'FAIL'
-      const o = String((e.stdout || '') + (e.stderr || ''))
-      tail = o.trim().split('\n').filter(Boolean).slice(-1)[0] || String(e.message).slice(0, 80)
+      tail = outText.trim().split('\n').filter(Boolean).slice(-1)[0] || String(e.message).slice(0, 80)
     }
   }
   const ms = Date.now() - t0

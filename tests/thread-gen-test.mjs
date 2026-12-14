@@ -56,4 +56,4 @@ if (!ist.running) fails.push('interpret 未能重启')
 
 console.log('RESULT:', fails.length ? 'FAIL ' + fails.join(', ') : 'PASS (single capture loop, restarts clean)')
 if (typeof dispose === 'function') { try { await dispose() } catch {} }
-process.exit(0)
+process.exit(fails.length ? 1 : 0)
