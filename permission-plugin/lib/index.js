@@ -4714,7 +4714,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_act',
-    description: '目标级动作：**按可见文本操作，不传坐标** —— 这是首选方式，比算坐标稳得多。界面变了不用改代码：它自己走策略链（UIA 按名字调 → OCR 定位后真实点击），失败换下一条，并记住哪条对这个窗口名有效（只记策略不记坐标）。⚠️ 给 expect 才算强证据（{textAppears:"已提交"} / {textGone:"提交"}），不给 expect 只看区域变化会返回 weak，那种情况不要当成成功上报。⚠️ target 要写**屏幕上真实出现的文字**，猜一个不存在的名字会返回 not-activated。',
+    description: '目标级动作：**按可见文本操作，不传坐标** —— 比算坐标稳得多。界面变了不用改代码：它自己走策略链（UIA 按名字调 → OCR 定位后真实点击），失败换下一条，并记住哪条对这个窗口名有效（只记策略不记坐标）。⚠️ 给 expect 才算强证据（{textAppears:"已提交"} / {textGone:"提交"}），不给 expect 只看区域变化会返回 weak，那种情况不要当成成功上报。⚠️ target 要写**屏幕上真实出现的文字**，猜一个不存在的名字会返回 not-activated。',
     parameters: {
       type: 'object',
       properties: {
@@ -4777,7 +4777,7 @@ export function apply(ctx) {
 
   register({
     name: 'saperm_health',
-    description: '投产自检（**AI 第一步就该调它**）：⚠️ 返回值第一个字段 READ_ME_FIRST + 第二个字段 guidance 是本插件的操作铁律（坐标换算 / 档位选择 / 冷启动 / NPU 熔断 / 前台保护 / 清理 / 配置生效 / exam 默认关 / preflight 判读），**调任何操作类工具之前先看完这 9 条，能省掉大半试错**。其余字段：helper 在线 / 模型文件 / 角色注册表 / 当前观察模式 / 急停状态 / 运行方案（local | vision | hybrid）。L0 观察',
+    description: '自检与操作约定（**只在确实要用这个插件时才需要看**）：⚠️ 返回值第一个字段 READ_ME_FIRST + 第二个字段 guidance 是本插件的操作铁律（坐标换算 / 档位选择 / 冷启动 / NPU 熔断 / 前台保护 / 清理 / 配置生效 / exam 默认关 / preflight 判读），**调任何操作类工具之前先看完这 9 条，能省掉大半试错**。其余字段：helper 在线 / 模型文件 / 角色注册表 / 当前观察模式 / 急停状态 / 运行方案（local | vision | hybrid）。L0 观察',
     parameters: empty,
     execute: async () => {
       let h = null
@@ -4790,7 +4790,7 @@ export function apply(ctx) {
       // ⚠️ READ_ME_FIRST 放最前面：AI 读 JSON 时最先撞到这里，
       // 比藏在第 5 个字段里的 guidance 更难被跳过。
       const readMeFirst =
-        '⚠️ 本插件有 9 条操作铁律（完整版在后面的 guidance 字段，这里先给摘要，够你用）：' +
+        '⚠️ 本插件有 9 条**操作约定**（完整版在后面的 guidance 字段，这里先给摘要）：' +
         '① 坐标换算 k=srcW/图宽，算错会"报success但点偏"；' +
         '② peek 340ms 比 read 250-310ms 还慢（要存图），想知道画面有什么用 read；' +
         '③ 首轮 OCR +6s 是模型加载，不是性能退化；' +
@@ -4897,6 +4897,18 @@ export function apply(ctx) {
             '用 act 的 expect（textAppears/textGone）验证结果。windowTitle 就是窗口名的子串，不必先 activate。' +
             '⑤ 确实必须前台时（游戏、自绘界面、UIA 查不到的控件）才 saperm_activate({hwnd})，' +
             '但那属于**降级路径**，不要一上来就用 —— 激活会把用户正在用的窗口抢走。',
+          when:
+            '**何时才用这个插件** —— 它是个工具选项，不是默认答案。' +
+            '① **先问一句：有没有更快的路？** 官方 API / CLI / 直接读本地文件 / HTTP endpoint ' +
+            '能拿到结果的，就走那些 —— 更快、更准、不会点错。' +
+            '典型**不该**用插件的：读写文件、跑命令、查数据（有专用工具或 API）、' +
+            '能直接解析的 JSON/日志、能用 gh / curl 调的服务。' +
+            '② **该用插件的场景**：看屏幕内容（OCR/识别）、操作**没有程序化接口**的 GUI、' +
+            '截被遮挡/最小化的窗口、验证界面状态。' +
+            '③ 用之前先确认"这真的是最短路径"：如果一件事有 3 步 GUI 操作和 1 个 API 调用，' +
+            '走 API。' +
+            '④ 本插件的约定（坐标换算/档位/后台操作）**只在你决定用它之后**才需要看 —— ' +
+            '不打算用就不必调 saperm_health。',
           workflow:
             '别"动一步看一步"，先把能并行/一次拿到的信息拿全：' +
             '① **先判断该不该碰界面**：能走官方 API / 令牌 / CLI 的（GitHub 用 gh、数据用官方 endpoint）' +
@@ -5028,8 +5040,8 @@ export function apply(ctx) {
   })
 
   console.log(`[sa-perm] 权限门已加载（helper=${HELPER_EXE}）。L2=${JSON.stringify(L2_TOOLS)} L3=${JSON.stringify(L3_TOOLS)}`)
-// 提示 AI：工具自带的 9 条操作铁律在 saperm_health().guidance，别跳过
-console.log('[sa-perm] 操作铁律见 saperm_health().READ_ME_FIRST / .guidance（坐标换算·档位·冷启动·NPU熔断·前台保护·清理·配置·exam·preflight）')
+// 工具自带的 9 条操作约定在 saperm_health().guidance
+console.log('[sa-perm] 操作约定见 saperm_health().READ_ME_FIRST / .guidance（**用本插件时才需要**）（坐标换算·档位·冷启动·NPU熔断·前台保护·清理·配置·exam·preflight）')
 // SYSTEM 下降权启动浏览器：把 helper 的 launch_as_user 注入 browser.mjs
 try {
   setUserLauncher(async ({ exe, args, cwd }) => {
