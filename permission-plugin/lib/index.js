@@ -4918,7 +4918,12 @@ export function apply(ctx) {
             '③ **确认一次就够**：操作后验证用**业务真值**（act 的 expect / 页面文本 / API 返回值），' +
             '不要每一步都截图、把预算花在反复截图上。' +
             '④ **看一次要看够**：默认 quality=high 得 1596 宽，能一次看清就不要再降到 low 截第二次。' +
-            '⑤ 50 个工具里常用的其实就几个：' +
+            '⑤ **要连续看就别反复截**：等界面变化/盯某块区域 → saperm_watch 或 saperm_stream ' +
+            '（start 一次，之后读 status/read，不用每步 look）；只要一次快照 → saperm_look。' +
+            '⑥ **.understand 档很慢（VLM 8-15 秒）**：auto 模式下只有问句带"描述/布局/配色/分析"这类' +
+            '视觉理解词才会升到它；"有没有/是否/几个/状态"这些 OCR 能答的问题走 read（<1 秒）。' +
+            '不想等就显式 mode:"read"。' +
+            '⑦ 50 个工具里常用的就 6 个：' +
             '找窗口→saperm_window(list/shot) ｜ 看屏幕→saperm_look(peek/read) ｜ ' +
             '按文字操作→saperm_act ｜ 后台点控件→saperm_invoke ｜ 坐标点→saperm_click（要前台）｜ ' +
             '验证结果→saperm_look/read 或 act 的 expect。' +
