@@ -2803,11 +2803,32 @@ export function apply(ctx) {
       const pw = await helperCall('point_window', { x: args.x, y: args.y }, 10000).catch(() => null);
       const onWindow = pw && pw.ok ? { hwnd: pw.hwnd, title: String(pw.title || '').slice(0, 40), min: pw.min === true, fg: pw.fg === true } : null;
       if (onWindow && onWindow.min) {
-        return { ok: false, reason: 'target-minimized', error: `(${args.x},${args.y}) 所属窗口『${onWindow.title}』已最小化，点击会打到别的窗口`, onWindow, hint: '先用 saperm_activate({hwnd}) 恢复窗口，再点' };
+        return {
+          ok: false, reason: 'target-minimized',
+          error: `(${args.x},${args.y}) 所属窗口『${onWindow.title}』已最小化，点击会打到别的窗口`,
+          onWindow,
+          hint: '要操作**最小化/后台**窗口，优先走 UIA 后台路径：saperm_act({target:"按钮文字", windowTitle:"..."}) '
+            + '或 saperm_invoke({hwnd, name:"控件名"}) —— 都不用坐标、不抢前台。'
+            + '非激活不可时才 saperm_activate({hwnd}) 恢复窗口再点。',
+        };
       }
       if (args.windowTitle && onWindow && !onWindow.title.includes(args.windowTitle)) {
-        return { ok: false, reason: 'wrong-window', error: `坐标属于『${onWindow.title}』，不是『${args.windowTitle}』`, onWindow, hint: '窗口可能移动或被遮挡：saperm_window({action:"list"}) 拿最新 rect' };
+        return {
+          ok: false, reason: 'wrong-window',
+          error: `坐标属于『${onWindow.title}』，不是『${args.windowTitle}』`,
+          onWindow,
+          hint: '窗口可能移动或被遮挡：saperm_window({action:"list"}) 拿最新 rect。'
+            + '目标窗口在**后台被遮挡**时不要用坐标点击（会点到遮挡它的窗口）——'
+            + '改用 saperm_act({target:"文字", windowTitle:"..."}) 或 saperm_invoke（UIA 后台，不抢前台）。',
+        };
       }
+      // 窗口可见但**不是前台**：point_window 会返回遮挡它的那个窗口。
+      // 这种情况静默点击 = 点到别人身上（实战踩过：点了 DSH 而不是画图）。
+      // 只在调用方明确给了 windowTitle 才拦得住；没给时在返回值里带一句提示，
+      // 让调用方知道「你点的其实是这个窗口」，而不是它以为的那个。
+      const notForegroundHint = (!args.windowTitle && onWindow && onWindow.fg === false && onWindow.hwnd)
+        ? `坐标落在『${onWindow.title}』（不是前台）。若想操作后台窗口：改用 saperm_act({target:"文字", windowTitle:"..."}) 或 saperm_invoke —— 不用坐标、不抢前台。`
+        : undefined;
       // 走 HID：先绝对定位（HID 鼠标只发相对位移，定位精度靠绝对移动保证），再发 HID 按钮
       const useDriver = args.driver === true || (hidReady && (() => { try { return control && control.isOn('input.driver') } catch { return false } })())
       if (useDriver) {
@@ -2818,14 +2839,14 @@ export function apply(ctx) {
         if (down && down.done) {
           if (hold > 0) await new Promise((r) => setTimeout(r, hold))
           const up = await helperCall('hid_mouse', { buttons: 0 }, 15000).catch(() => ({ done: false }))
-          if (up && up.done) return { injected: true, via: 'hid', x: args.x, y: args.y, button: args.button || 'left', holdMs: hold, onWindow }
+          if (up && up.done) return { injected: true, via: 'hid', x: args.x, y: args.y, button: args.button || 'left', holdMs: hold, onWindow, ...(notForegroundHint ? { hint: notForegroundHint } : {}) }
         }
         // HID 失败 → 回退到原生点击（把原因带回去，不静默）
         const fb = await helperCall('click', { x: args.x, y: args.y, button: args.button || 'left', holdMs: clampInt(args.holdMs, 0, 0, 10000) }, 20000)
-        return { injected: true, via: 'sendinput-fallback', x: args.x, y: args.y, driverError: (down && down.error) || 'hid-failed', onWindow, ...fb }
+        return { injected: true, via: 'sendinput-fallback', x: args.x, y: args.y, driverError: (down && down.error) || 'hid-failed', onWindow, ...(notForegroundHint ? { hint: notForegroundHint } : {}), ...fb }
       }
       const r = await helperCall('click', { x: args.x, y: args.y, button: args.button || 'left', holdMs: clampInt(args.holdMs, 0, 0, 10000) })
-      return { injected: true, helper: true, x: args.x, y: args.y, button: args.button || 'left', holdMs: (r && r.holdMs) ?? 25, clickMs: (r && r.clickMs) ?? null, verified: (r && r.verified) ?? null, onWindow }
+      return { injected: true, helper: true, x: args.x, y: args.y, button: args.button || 'left', holdMs: (r && r.holdMs) ?? 25, clickMs: (r && r.clickMs) ?? null, verified: (r && r.verified) ?? null, onWindow, ...(notForegroundHint ? { hint: notForegroundHint } : {}) }
     },
   })
 
@@ -4041,6 +4062,15 @@ export function apply(ctx) {
           path: pathP, rect: rectOut,
           imageW: outW, imageH: outH,
           srcW, srcH,
+          // ⚠️ 图上坐标 → 屏幕坐标的换算系数。这是「看到的位置」与「点下去的位置」对不上的根源：
+          //   screenX = rect.x + imgX * coordScale.x
+          //   screenY = rect.y + imgY * coordScale.y
+          // 默认 quality=high 时屏 2560 → 图 1596，k=1.604；low 档 k=3.2。
+          // 直接把图上像素当屏幕坐标交给 saperm_click，会偏 1.6 倍（low 档偏 3.2 倍）。
+          coordScale: {
+            x: outW > 0 ? Number((rectOut.w / outW).toFixed(4)) : 1,
+            y: outH > 0 ? Number((rectOut.h / outH).toFixed(4)) : 1,
+          },
           // 窗口截图失败并回落时为非空：调用方必须知道这张图**不是**那个窗口
           winError: winErr || undefined,
           fellBack: winErr ? 'screenshot' : undefined,
@@ -4850,7 +4880,37 @@ export function apply(ctx) {
             '而 1600 与 1260 的 token 完全相同，省下来的是假象。' +
             '④ 读小字、验收单像素细节（1px 线条、对齐）→ 用 quality:"full"；降采样会把细节抹掉，' +
             '看起来像"画歪了/字错了"。' +
-            '⑤ 截图有两个用途，别混：给 AI 看（可以降采样省 token）vs 喂本地 OCR（不花 token，用 full 最准）。',
+            '⑤ 截图有两个用途，别混：给 AI 看（可以降采样省 token）vs 喂本地 OCR（不花 token，用 full 最准）。' +
+            '⑥ **返回里有 coordScale.x/y**（= rect.w/imageW）：图上读到坐标 (ix,iy) → ' +
+            '屏幕坐标 = rect.x + ix*coordScale.x, rect.y + iy*coordScale.y。' +
+            '默认 high 档 k≈1.6，low 档 k≈3.2 —— **直接把图上像素当屏幕坐标传 saperm_click 必偏 1.6~3.2 倍**。',
+          background:
+            '操作**后台/被遮挡/最小化**的窗口。' +
+            '① **不要用坐标点击**（saperm_click 的 x/y 是屏幕物理坐标，点的是"此刻在屏幕最上层的那个窗口"——' +
+            '目标在后台时你会点到遮挡它的东西。实测踩过：想点画图，点到了 DSH）。' +
+            '② 正确路径是 **UIA 后台**：saperm_act({target:"按钮文字", windowTitle:"窗口名"}) 会先走 UIA 按名字调' +
+            '（不移动鼠标、不抢前台，被遮挡的窗口也能调）；saperm_invoke({hwnd, name:"控件名"}) 更直接。' +
+            '只有 UIA 调不动时才回落到 OCR + 真实点击，那时才需要窗口在前台。' +
+            '③ **截图也走窗口**：saperm_window({action:"shot", hwnd}) 走 PrintWindow，' +
+            '被遮挡和最小化都能拿到画面（saperm_look({hwnd}) 同理）。全屏截屏只能看到最上层。' +
+            '④ 整个流程可以**完全不激活**：window list 拿 hwnd → window shot 看内容 → act/invoke 操作 → ' +
+            '用 act 的 expect（textAppears/textGone）验证结果。windowTitle 就是窗口名的子串，不必先 activate。' +
+            '⑤ 确实必须前台时（游戏、自绘界面、UIA 查不到的控件）才 saperm_activate({hwnd})，' +
+            '但那属于**降级路径**，不要一上来就用 —— 激活会把用户正在用的窗口抢走。',
+          workflow:
+            '别"动一步看一步"，先把能并行/一次拿到的信息拿全：' +
+            '① **先判断该不该碰界面**：能走官方 API / 令牌 / CLI 的（GitHub 用 gh、数据用官方 endpoint）' +
+            '就不要用屏幕操作 —— 那条路更快、更准、不会点错。' +
+            '② **先拿全量再定位**：saperm_window list 一次列出所有窗口，' +
+            '不要"截一张猜一次"；saperm_act 用可见文本而不是算坐标。' +
+            '③ **确认一次就够**：操作后验证用**业务真值**（act 的 expect / 页面文本 / API 返回值），' +
+            '不要每一步都截图、把预算花在反复截图上。' +
+            '④ **看一次要看够**：默认 quality=high 得 1596 宽，能一次看清就不要再降到 low 截第二次。' +
+            '⑤ 50 个工具里常用的其实就几个：' +
+            '找窗口→saperm_window(list/shot) ｜ 看屏幕→saperm_look(peek/read) ｜ ' +
+            '按文字操作→saperm_act ｜ 后台点控件→saperm_invoke ｜ 坐标点→saperm_click（要前台）｜ ' +
+            '验证结果→saperm_look/read 或 act 的 expect。' +
+            '其余的是专用场景（流式观察、录制、标注、表单），需要时再查 saperm_health 的 guidance。',
           scaling:
             '屏幕缩放（DPI）是"算对了却点偏"的头号原因。本插件涉及三套坐标，别混用：' +
             '① **图片像素** —— 截图 / 网页图片 / OCR 输出的框，都是这个；' +
