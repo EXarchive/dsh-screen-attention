@@ -58,8 +58,17 @@ if ($SkipBuild) {
   Step 2 'build helper'
   Push-Location $helperDir
   try {
+    # NOTE: do NOT let stderr become a terminating error here. `dotnet build` writes
+    # progress/warnings to stderr; under $ErrorActionPreference='Stop' the first such
+    # line aborts the whole setup with "NativeCommandError" even though the build is
+    # fine. Keep Continue and check $LASTEXITCODE explicitly (same fix as
+    # rebuild-install.ps1).
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     & dotnet build -c Release --nologo 2>&1 | ForEach-Object { "      $_" }
-    if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
+    $buildCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($buildCode -ne 0) { throw "dotnet build failed with exit code $buildCode" }
   } finally {
     Pop-Location
   }
