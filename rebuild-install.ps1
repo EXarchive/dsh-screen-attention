@@ -145,8 +145,48 @@ Write-Host "      files    : $($files.Count)"
 if ($linkType -ne 'real-dir') {
   Write-Host '      WARNING: still a symlink, not a real install' -ForegroundColor Yellow
 }
-$hasExam = $files | Where-Object { $_.FullName -match 'local-exam' } | Select-Object -First 1
-if ($hasExam) { Write-Host '      WARNING: local-exam present in installed dir' -ForegroundColor Yellow }
+$hasExam = $files | Where-Object { $_.FullName -match '\\local-exam\\' } | Select-Object -First 1
+if ($hasExam) {
+  # A symlink back to the source tree (created below) is expected on a dev machine.
+  # A real copy is NOT: it would be a second, stale copy of local-exam drifting
+  # from the source.
+  $examDir = Join-Path $nm 'local-exam'
+  $examItem = if (Test-Path $examDir) { Get-Item $examDir } else { $null }
+  if ($examItem -and $examItem.LinkType -eq 'SymbolicLink') {
+    Write-Host '      local-exam: symlink to source (expected)'
+  } elseif ($hasExam) {
+    Write-Host '      WARNING: local-exam is a real copy, not a link' -ForegroundColor Yellow
+  }
+}
+
+# ---------------- 6b. link local-exam (developer-only module) ----------------
+# local-exam is NOT shipped in the tarball on purpose (it is the local
+# exercise/automation module, excluded from both git and npm). On a dev machine
+# we still want the installed plugin to be able to use it, so link it back to
+# the source tree. A symlink (not a copy) means edits in the source tree take
+# effect immediately -- no drift.
+# pnpm wipes this on every reinstall, so this step must run every time.
+$srcExam = Join-Path $root 'permission-plugin\local-exam'
+$dstExam = Join-Path $nm 'local-exam'
+if (Test-Path $srcExam) {
+  if (Test-Path $dstExam) {
+    $ex = Get-Item $dstExam
+    if ($ex.LinkType -eq 'SymbolicLink') {
+      Write-Host "      local-exam: already linked -> $($ex.Target)"
+    } else {
+      Write-Host '      local-exam: present as a real copy (not linked); leaving it as-is' -ForegroundColor Yellow
+    }
+  } else {
+    cmd /c mklink /D "$dstExam" "$srcExam" 2>&1 | Out-Null
+    if (Test-Path $dstExam) {
+      Write-Host "      local-exam: linked -> $srcExam"
+    } else {
+      Write-Host '      WARNING: failed to link local-exam (needs admin or developer mode for symlinks)' -ForegroundColor Yellow
+    }
+  }
+} else {
+  Write-Host '      local-exam: not present in source (clean clone) -- nothing to link'
+}
 
 # ---------------- 7. helper presence ----------------
 Step 7 'helper availability'
